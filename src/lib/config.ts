@@ -34,6 +34,8 @@ export type ServerEnv = Readonly<{
   anthropicModelSonnet: string;
   /** Chat tier: Long (Opus). Default when `ANTHROPIC_MODEL_OPUS` unset. */
   anthropicModelOpus: string;
+  /** Chat tier: Extra long (Fable). Default when `ANTHROPIC_MODEL_FABLE` unset. */
+  anthropicModelFable: string;
   /** Session / JWT signing (Auth.js); `NEXTAUTH_SECRET` is still read as fallback. */
   authSecret: string;
   operatorIngestSecret: string;
@@ -189,9 +191,11 @@ function buildServerEnv(): ServerEnv {
     anthropicModelHaiku:
       trimOrEmpty(process.env.ANTHROPIC_MODEL_HAIKU) || "claude-haiku-4-5",
     anthropicModelSonnet:
-      trimOrEmpty(process.env.ANTHROPIC_MODEL_SONNET) || "claude-sonnet-4-6",
+      trimOrEmpty(process.env.ANTHROPIC_MODEL_SONNET) || "claude-sonnet-5",
     anthropicModelOpus:
-      trimOrEmpty(process.env.ANTHROPIC_MODEL_OPUS) || "claude-opus-4-7",
+      trimOrEmpty(process.env.ANTHROPIC_MODEL_OPUS) || "claude-opus-4-8",
+    anthropicModelFable:
+      trimOrEmpty(process.env.ANTHROPIC_MODEL_FABLE) || "claude-fable-5",
     authSecret: resolveAuthSecret(),
     operatorIngestSecret: trimOrEmpty(process.env.OPERATOR_INGEST_SECRET),
     sqsQueueUrl: trimOrEmpty(process.env.SQS_QUEUE_URL),

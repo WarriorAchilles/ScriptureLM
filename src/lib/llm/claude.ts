@@ -31,6 +31,9 @@ const DEFAULT_CLAUDE_MODEL = "claude-haiku-4-5";
  */
 const DEFAULT_MAX_TOKENS = 2048;
 
+/** Keep grounded answers consistent across repeated requests. */
+const DEFAULT_TEMPERATURE = 0.2;
+
 /** Token usage emitted by the SDK for the completed message. */
 export type ClaudeUsage = Readonly<{
   inputTokens: number;
@@ -47,6 +50,7 @@ export type ClaudeStreamResult = Readonly<{
 export type AnthropicCreateBody = {
   model: string;
   max_tokens: number;
+  temperature: number;
   system: string;
   messages: MessageParam[];
   stream: true;
@@ -55,6 +59,7 @@ export type AnthropicCreateBody = {
 export type AnthropicCreateNonStreamingBody = {
   model: string;
   max_tokens: number;
+  temperature: number;
   system: string;
   messages: MessageParam[];
 };
@@ -163,6 +168,7 @@ export async function* streamClaudeRagResponse(
     {
       model,
       max_tokens: maxTokens,
+      temperature: DEFAULT_TEMPERATURE,
       system: params.system,
       messages: params.messages as MessageParam[],
       stream: true,
@@ -268,6 +274,7 @@ export async function callClaudeCompletion(
     {
       model,
       max_tokens: maxTokens,
+      temperature: DEFAULT_TEMPERATURE,
       system: params.system,
       messages: params.messages as MessageParam[],
     },

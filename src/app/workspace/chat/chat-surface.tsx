@@ -418,6 +418,7 @@ export function ChatSurface({
                 <option value="short">Short</option>
                 <option value="medium">Medium</option>
                 <option value="long">Long</option>
+                <option value="extra-long">Extra long</option>
               </select>
             </div>
             <button
