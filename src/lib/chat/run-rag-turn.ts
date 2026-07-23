@@ -44,6 +44,10 @@ import {
   type ClaudeStreamResult,
 } from "@/lib/llm/claude";
 import { buildCitationsFromLabeledChunks } from "@/lib/chat/citations";
+import {
+  DEFAULT_CHAT_DEVELOPER_SETTINGS,
+  type ChatDeveloperSettings,
+} from "@/lib/chat/developer-settings";
 
 export type RunRagTurnParams = Readonly<{
   userId: string;
@@ -55,6 +59,8 @@ export type RunRagTurnParams = Readonly<{
    * `streamClaudeRagResponse` uses `ANTHROPIC_MODEL` / its default.
    */
   claudeModel?: string;
+  /** Validated per-request retrieval and generation tuning values. */
+  developerSettings?: ChatDeveloperSettings;
   /** AbortSignal forwarded to Claude when the client disconnects. */
   signal?: AbortSignal;
 }>;
@@ -94,6 +100,7 @@ type RetrievalDebugRecord = {
     corpus: RetrievalCorpus | null;
   };
   refusal: boolean;
+  developerSettings: ChatDeveloperSettings;
 };
 
 export class EmptyMessageError extends Error {
@@ -119,7 +126,12 @@ export async function* runRagTurn(
 
   const retrieve = deps.retrieveContextFn ?? retrieveContext;
   const streamClaude = deps.streamClaudeRagResponseFn ?? streamClaudeRagResponse;
-  const retrievalLimit = deps.retrievalLimit ?? DEFAULT_RETRIEVAL_LIMIT;
+  const developerSettings =
+    params.developerSettings ?? DEFAULT_CHAT_DEVELOPER_SETTINGS;
+  const retrievalLimit =
+    deps.retrievalLimit ??
+    developerSettings.retrievalLimit ??
+    DEFAULT_RETRIEVAL_LIMIT;
 
   // 1. Persist the user message + lazily create notebook/thread atomically.
   //    Mirrors Step 11 semantics so the chat history stays consistent even if
@@ -134,7 +146,20 @@ export async function* runRagTurn(
   //    message; we'll re-add it as the final user turn). Truncate by token
   //    budget per Step 13 instruction #3.
   const priorTurns = await loadPriorTurns(threadId, userMessage.id);
-  const { history: trimmedHistory } = truncateHistoryByTokenBudget(priorTurns);
+  const trimmedHistory: ChatTurn[] =
+    developerSettings.includeConversationHistory &&
+    developerSettings.historyTokenBudget > 0
+      ? truncateHistoryByTokenBudget(priorTurns, {
+          tokenBudget: developerSettings.historyTokenBudget,
+        }).history
+      : [];
+  const retrievalHistory: ChatTurn[] =
+    developerSettings.useHistoryInRetrieval &&
+    developerSettings.historyTokenBudget > 0
+      ? truncateHistoryByTokenBudget(priorTurns, {
+          tokenBudget: developerSettings.historyTokenBudget,
+        }).history
+      : [];
   const messagesForModel: ChatTurn[] = [
     ...trimmedHistory,
     { role: "user", content: trimmed },
@@ -144,11 +169,18 @@ export async function* runRagTurn(
   //    here (one place) so callers don't need to know the preset semantics.
   const activeScope = params.sourceScope ?? DEFAULT_CHAT_SOURCE_SCOPE;
   const retrievalScope = expandScopeForRetrieval(activeScope);
+  const retrievalQuery = developerSettings.useHistoryInRetrieval
+    ? buildRetrievalQuery(retrievalHistory, trimmed)
+    : trimmed;
   const retrievedChunks = await retrieve({
-    query: trimmed,
+    query: retrievalQuery,
     limit: retrievalLimit,
     sourceIds: retrievalScope.sourceIds,
     corpus: retrievalScope.corpus,
+    maxChunksPerSource: developerSettings.maxChunksPerSource,
+    minimumUniqueSources: developerSettings.minimumUniqueSources,
+    maximumDistance: developerSettings.maximumDistance,
+    scriptureRatio: developerSettings.scriptureRatio,
   });
 
   // 4a. No retrieval → emit fixed refusal verbatim. Skipping Claude entirely
@@ -162,6 +194,7 @@ export async function* runRagTurn(
         chunks: [],
         scope: activeScope,
         refusal: true,
+        developerSettings,
       }),
     });
     logTurnSummary({
@@ -182,7 +215,9 @@ export async function* runRagTurn(
 
   // 4b. Build prompts and stream Claude.
   const labeled = labelChunks(retrievedChunks);
-  const systemPrompt = buildSystemPrompt(labeled);
+  const systemPrompt = buildSystemPrompt(labeled, {
+    targetWordCount: developerSettings.targetWordCount,
+  });
   const claudeMessages = messagesForModel.map((turn) => ({
     role: turn.role,
     content: turn.content,
@@ -193,6 +228,8 @@ export async function* runRagTurn(
       system: systemPrompt,
       messages: claudeMessages,
       ...(params.claudeModel ? { model: params.claudeModel } : {}),
+      maxTokens: developerSettings.maxOutputTokens,
+      temperature: developerSettings.temperature,
       signal: params.signal,
     },
     deps.anthropicClient ? { client: deps.anthropicClient } : {},
@@ -221,6 +258,7 @@ export async function* runRagTurn(
       chunks: labeled,
       scope: activeScope,
       refusal: !finalText.trim(),
+      developerSettings,
     }),
   });
   logTurnSummary({
@@ -313,6 +351,7 @@ function buildRetrievalDebug(params: {
   chunks: readonly LabeledChunk[];
   scope: ChatSourceScope;
   refusal: boolean;
+  developerSettings: ChatDeveloperSettings;
 }): RetrievalDebugRecord {
   const expanded = expandScopeForRetrieval(params.scope);
   return {
@@ -324,7 +363,28 @@ function buildRetrievalDebug(params: {
       corpus: expanded.corpus ?? null,
     },
     refusal: params.refusal,
+    developerSettings: params.developerSettings,
   };
+}
+
+function buildRetrievalQuery(
+  history: readonly ChatTurn[],
+  currentQuestion: string,
+): string {
+  const recentUserTurns = history
+    .filter((turn) => turn.role === "user")
+    .slice(-4)
+    .map((turn) => turn.content.trim())
+    .filter(Boolean);
+  if (recentUserTurns.length === 0) {
+    return currentQuestion;
+  }
+  return [
+    "Previous user questions:",
+    ...recentUserTurns,
+    "Current question:",
+    currentQuestion,
+  ].join("\n");
 }
 
 function logTurnSummary(params: {

@@ -42,6 +42,14 @@ export type RetrieveContextParams = Readonly<{
   sourceIds?: readonly string[];
   /** Optional corpus filter joined against `sources.corpus`. */
   corpus?: RetrievalCorpus;
+  /** Maximum chunks from a single source in the final result. */
+  maxChunksPerSource?: number;
+  /** Best-effort minimum number of distinct sources in the final result. */
+  minimumUniqueSources?: number;
+  /** Optional pgvector cosine-distance cutoff (0 = identical, 2 = opposite). */
+  maximumDistance?: number | null;
+  /** Scripture share used only by the unscoped all-corpora retrieval path. */
+  scriptureRatio?: number;
 }>;
 
 export type RetrievedChunk = {
@@ -234,13 +242,19 @@ export async function retrieveContext(
 
   const hasExplicitScope = scopedSourceIds !== null || Boolean(params.corpus);
   if (hasExplicitScope) {
-    const rows = await runVectorSearch(
+    const candidates = await runVectorSearch(
       database,
       vectorLiteral,
-      limit,
+      MAX_RETRIEVAL_LIMIT,
       scopedSourceIds,
       params.corpus ?? null,
     );
+    const rows = selectDiversifiedCandidates(candidates, {
+      limit,
+      maxChunksPerSource: params.maxChunksPerSource,
+      minimumUniqueSources: params.minimumUniqueSources,
+      maximumDistance: params.maximumDistance,
+    });
     logTopSources(rows, {
       scoped: scopedSourceIds !== null,
       corpus: params.corpus ?? null,
@@ -250,31 +264,67 @@ export async function retrieveContext(
 
   // No scope + no corpus → quota split to avoid one corpus dominating top-k.
   // Over-fetch each corpus up to `limit` so we can top-up if one side is sparse.
-  const scriptureQuota = Math.ceil(limit / 3);
+  const scriptureRatio = clampRatio(params.scriptureRatio ?? 1 / 3);
+  const scriptureQuota = Math.round(limit * scriptureRatio);
   const sermonQuota = limit - scriptureQuota;
   const [scriptureRows, sermonRows] = await Promise.all([
-    runVectorSearch(database, vectorLiteral, limit, null, "scripture"),
-    runVectorSearch(database, vectorLiteral, limit, null, "sermon"),
+    runVectorSearch(
+      database,
+      vectorLiteral,
+      MAX_RETRIEVAL_LIMIT,
+      null,
+      "scripture",
+    ),
+    runVectorSearch(
+      database,
+      vectorLiteral,
+      MAX_RETRIEVAL_LIMIT,
+      null,
+      "sermon",
+    ),
   ]);
 
+  const requestedUniqueSources = Math.max(
+    1,
+    Math.floor(params.minimumUniqueSources ?? 1),
+  );
+  const scriptureUniqueTarget = Math.min(
+    scriptureQuota,
+    Math.round(requestedUniqueSources * scriptureRatio),
+  );
+  const sermonUniqueTarget = Math.min(
+    sermonQuota,
+    requestedUniqueSources - scriptureUniqueTarget,
+  );
+  const selectionOptions = {
+    maxChunksPerSource: params.maxChunksPerSource,
+    maximumDistance: params.maximumDistance,
+  };
+  const selectedScripture = selectDiversifiedCandidates(scriptureRows, {
+    ...selectionOptions,
+    limit: scriptureQuota,
+    minimumUniqueSources: scriptureUniqueTarget,
+  });
+  const selectedSermons = selectDiversifiedCandidates(sermonRows, {
+    ...selectionOptions,
+    limit: sermonQuota,
+    minimumUniqueSources: sermonUniqueTarget,
+  });
   const merged: RetrievedChunk[] = [
-    ...scriptureRows.slice(0, scriptureQuota),
-    ...sermonRows.slice(0, sermonQuota),
+    ...selectedScripture,
+    ...selectedSermons,
   ];
   // Top up with the leftover rows when one corpus returned fewer than its quota
   // (e.g., scripture not yet indexed). Ordering by distance keeps the best-first
   // contract regardless of which side contributed the filler.
   if (merged.length < limit) {
-    const leftover = [
-      ...scriptureRows.slice(scriptureQuota),
-      ...sermonRows.slice(sermonQuota),
-    ].sort(byAscendingDistance);
-    for (const candidate of leftover) {
-      if (merged.length >= limit) {
-        break;
-      }
-      merged.push(candidate);
-    }
+    topUpSelection(
+      merged,
+      [...scriptureRows, ...sermonRows],
+      limit,
+      params.maxChunksPerSource,
+      params.maximumDistance,
+    );
   }
   merged.sort(byAscendingDistance);
   const finalRows = merged.slice(0, limit);
@@ -301,4 +351,114 @@ function clampLimit(rawLimit: number): number {
     return MAX_RETRIEVAL_LIMIT;
   }
   return rounded;
+}
+
+type CandidateSelectionOptions = Readonly<{
+  limit: number;
+  maxChunksPerSource?: number;
+  minimumUniqueSources?: number;
+  maximumDistance?: number | null;
+}>;
+
+function selectDiversifiedCandidates(
+  candidates: readonly RetrievedChunk[],
+  options: CandidateSelectionOptions,
+): RetrievedChunk[] {
+  if (!Number.isFinite(options.limit) || options.limit <= 0) {
+    return [];
+  }
+  const limit = clampLimit(options.limit);
+  const maxChunksPerSource = Math.max(
+    1,
+    Math.floor(options.maxChunksPerSource ?? limit),
+  );
+  const minimumUniqueSources = Math.min(
+    limit,
+    Math.max(0, Math.floor(options.minimumUniqueSources ?? 1)),
+  );
+  const filtered = candidates
+    .filter(
+      (candidate) =>
+        options.maximumDistance == null ||
+        candidate.distance <= options.maximumDistance,
+    )
+    .sort(byAscendingDistance);
+
+  const selected: RetrievedChunk[] = [];
+  const selectedChunkIds = new Set<string>();
+  const sourceCounts = new Map<string, number>();
+
+  // First reserve the nearest chunk from distinct sources. This makes the
+  // minimum a best-effort diversity target without fabricating weak matches.
+  for (const candidate of filtered) {
+    if (sourceCounts.size >= minimumUniqueSources || selected.length >= limit) {
+      break;
+    }
+    if (sourceCounts.has(candidate.sourceId)) {
+      continue;
+    }
+    selected.push(candidate);
+    selectedChunkIds.add(candidate.chunkId);
+    sourceCounts.set(candidate.sourceId, 1);
+  }
+
+  for (const candidate of filtered) {
+    if (selected.length >= limit) {
+      break;
+    }
+    if (selectedChunkIds.has(candidate.chunkId)) {
+      continue;
+    }
+    const sourceCount = sourceCounts.get(candidate.sourceId) ?? 0;
+    if (sourceCount >= maxChunksPerSource) {
+      continue;
+    }
+    selected.push(candidate);
+    selectedChunkIds.add(candidate.chunkId);
+    sourceCounts.set(candidate.sourceId, sourceCount + 1);
+  }
+  return selected.sort(byAscendingDistance);
+}
+
+function topUpSelection(
+  selected: RetrievedChunk[],
+  candidates: readonly RetrievedChunk[],
+  limit: number,
+  rawMaxChunksPerSource: number | undefined,
+  maximumDistance: number | null | undefined,
+): void {
+  const maxChunksPerSource = Math.max(
+    1,
+    Math.floor(rawMaxChunksPerSource ?? limit),
+  );
+  const selectedChunkIds = new Set(selected.map((chunk) => chunk.chunkId));
+  const sourceCounts = new Map<string, number>();
+  for (const chunk of selected) {
+    sourceCounts.set(chunk.sourceId, (sourceCounts.get(chunk.sourceId) ?? 0) + 1);
+  }
+  for (const candidate of [...candidates].sort(byAscendingDistance)) {
+    if (selected.length >= limit) {
+      break;
+    }
+    if (
+      selectedChunkIds.has(candidate.chunkId) ||
+      (maximumDistance != null && candidate.distance > maximumDistance)
+    ) {
+      continue;
+    }
+    const sourceCount = sourceCounts.get(candidate.sourceId) ?? 0;
+    if (sourceCount >= maxChunksPerSource) {
+      continue;
+    }
+    selected.push(candidate);
+    selectedChunkIds.add(candidate.chunkId);
+    sourceCounts.set(candidate.sourceId, sourceCount + 1);
+  }
+}
+
+function clampRatio(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 1 / 3;
+  }
+  return Math.min(1, Math.max(0, value));
 }

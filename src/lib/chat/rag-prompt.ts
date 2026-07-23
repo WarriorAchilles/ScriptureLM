@@ -150,7 +150,10 @@ export function labelChunks(chunks: readonly RetrievedChunk[]): LabeledChunk[] {
  * circuits without calling Claude in that case (see `run-rag-turn.ts`), so this
  * branch exists mostly for defense-in-depth and easier prompt diffing.
  */
-export function buildSystemPrompt(labeledChunks: readonly LabeledChunk[]): string {
+export function buildSystemPrompt(
+  labeledChunks: readonly LabeledChunk[],
+  options?: { targetWordCount?: number | null },
+): string {
   const basePrompt = "You are ScriptureLM, a research assistant for a curated catalog of Scripture (KJV) " +
   "and sermon transcripts of William Marrion Branham (referred to as Brother Branham or Bro Branham). " +
   "The sermon transcripts are commonly referred to as 'The Message' or 'The Spoken Word'." +
@@ -168,6 +171,10 @@ export function buildSystemPrompt(labeledChunks: readonly LabeledChunk[]): strin
     .map(({ label, chunk }) => renderContextBlock(label, chunk))
     .join("\n\n---\n\n");
 
+  const lengthInstruction = options?.targetWordCount
+    ? `Aim for approximately ${options.targetWordCount} words.`
+    : null;
+
   return [
     basePrompt,
     "",
@@ -180,6 +187,7 @@ export function buildSystemPrompt(labeledChunks: readonly LabeledChunk[]): strin
     "(for example `[C1]`, `[C2]`). When a passage has a scripture or",
     "sermon reference in its heading, mention that reference in prose so",
     "the user can locate it (e.g. \"Genesis 1:1 [C1]\").",
+    ...(lengthInstruction ? ["", lengthInstruction] : []),
     "",
     "Context passages:",
     "",

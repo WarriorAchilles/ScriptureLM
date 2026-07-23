@@ -41,8 +41,14 @@ import {
   type ChatSourceScope,
   type ScopeMode,
 } from "@/lib/chat/source-scope";
-import type { ChatResponseLength } from "@/lib/chat/response-length";
+import {
+  DEFAULT_CHAT_DEVELOPER_SETTINGS,
+  parseChatDeveloperSettings,
+  type ChatDeveloperSettings,
+  type ChatModelCapabilitiesByKey,
+} from "@/lib/chat/developer-settings";
 import { CitationAnchor } from "./citation-anchor";
+import { DeveloperSettingsPanel } from "./developer-settings-panel";
 import { ScopePicker } from "./scope-picker";
 import styles from "./chat.module.css";
 
@@ -69,9 +75,11 @@ type ComposerScopeChip =
 export function ChatSurface({
   initialMessages,
   catalog,
+  modelCapabilities,
 }: {
   initialMessages: ChatMessageSummary[];
   catalog: readonly CatalogSourceSummary[];
+  modelCapabilities: ChatModelCapabilitiesByKey;
 }) {
   const [messages, setMessages] = useState<ChatMessageSummary[]>(initialMessages);
   const [draft, setDraft] = useState("");
@@ -105,8 +113,10 @@ export function ChatSurface({
       ),
     };
   }, [scopePickerMode, readyCatalog, customSelection]);
-  const [responseLength, setResponseLength] =
-    useState<ChatResponseLength>("short");
+  const [developerSettings, setDeveloperSettings] =
+    useState<ChatDeveloperSettings>(DEFAULT_CHAT_DEVELOPER_SETTINGS);
+  const [developerSettingsHydrated, setDeveloperSettingsHydrated] =
+    useState(false);
 
   // `custom` mode requires at least one selected source per source-scope.ts
   // validation rules; surface the block in the UI rather than silently
@@ -129,6 +139,38 @@ export function ChatSurface({
       activeStreamRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    try {
+      const stored = window.localStorage.getItem(
+        "scripturelm.chat.developerSettings",
+      );
+      if (stored) {
+        const parsed = parseChatDeveloperSettings(JSON.parse(stored));
+        if (parsed.ok) {
+          setDeveloperSettings(parsed.value);
+        }
+      }
+    } catch {
+      // A malformed/blocked localStorage value should never prevent chat use.
+    } finally {
+      setDeveloperSettingsHydrated(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!developerSettingsHydrated) {
+      return;
+    }
+    try {
+      window.localStorage.setItem(
+        "scripturelm.chat.developerSettings",
+        JSON.stringify(developerSettings),
+      );
+    } catch {
+      // Storage may be disabled; settings still work for the current page.
+    }
+  }, [developerSettings, developerSettingsHydrated]);
 
   const submit = useCallback(async () => {
     const content = draft.trim();
@@ -175,7 +217,7 @@ export function ChatSurface({
         body: JSON.stringify({
           message: content,
           sourceScope: scope,
-          responseLength,
+          developerSettings,
         }),
         signal: controller.signal,
       });
@@ -247,7 +289,7 @@ export function ChatSurface({
       setIsSending(false);
       textareaRef.current?.focus();
     }
-  }, [draft, isSending, scope, responseLength, customScopeInvalid]);
+  }, [draft, isSending, scope, developerSettings, customScopeInvalid]);
 
   const handleSubmit = useCallback(
     (event: FormEvent<HTMLFormElement>) => {
@@ -402,25 +444,12 @@ export function ChatSurface({
 
         <div className={styles.mainChat}>
           <div className={styles.chatToolbar}>
-            <div className={styles.responseLengthField}>
-              <label htmlFor="chat-response-length" className={styles.responseLengthLabel}>
-                How detailed should answers be?
-              </label>
-              <select
-                id="chat-response-length"
-                className={styles.responseLengthSelect}
-                value={responseLength}
-                onChange={(event) =>
-                  setResponseLength(event.target.value as ChatResponseLength)
-                }
-                disabled={isSending}
-              >
-                <option value="short">Short</option>
-                <option value="medium">Medium</option>
-                <option value="long">Long</option>
-                <option value="extra-long">Extra long</option>
-              </select>
-            </div>
+            <DeveloperSettingsPanel
+              settings={developerSettings}
+              capabilities={modelCapabilities[developerSettings.model]}
+              onChange={setDeveloperSettings}
+              disabled={isSending}
+            />
             <button
               type="button"
               className={styles.clearHistoryButton}

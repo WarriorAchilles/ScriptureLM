@@ -290,4 +290,55 @@ describe("retrieveContext", () => {
     expect(results[0]?.chunkId).toBe(sermonChunkId);
     expect(results[0]?.corpus).toBe("sermon");
   });
+
+  it("applies distance and per-source diversity controls", async ({ skip }) => {
+    if (!databaseReady) {
+      skip();
+      return;
+    }
+
+    const sourceA = await createReadySource("sermon", "DiversityA");
+    const sourceB = await createReadySource("sermon", "DiversityB");
+    await createChunkWithVector(
+      sourceA,
+      "Nearest chunk from source A.",
+      unitVectorAtAngle(0),
+    );
+    await createChunkWithVector(
+      sourceA,
+      "Second-nearest chunk from source A.",
+      unitVectorAtAngle(0.05),
+    );
+    await createChunkWithVector(
+      sourceB,
+      "Nearest chunk from source B.",
+      unitVectorAtAngle(0.2),
+    );
+    await createChunkWithVector(
+      sourceB,
+      "Too distant to survive the cutoff.",
+      unitVectorAtAngle(Math.PI / 2),
+    );
+
+    const results = await retrieveContext(
+      {
+        query: "diverse evidence",
+        limit: 4,
+        sourceIds: [sourceA, sourceB],
+        maxChunksPerSource: 1,
+        minimumUniqueSources: 2,
+        maximumDistance: 0.1,
+      },
+      {
+        prismaClient: prisma,
+        queryEmbedding: unitVectorAtAngle(0),
+      },
+    );
+
+    expect(results).toHaveLength(2);
+    expect(new Set(results.map((result) => result.sourceId))).toEqual(
+      new Set([sourceA, sourceB]),
+    );
+    expect(results.every((result) => result.distance <= 0.1)).toBe(true);
+  });
 });

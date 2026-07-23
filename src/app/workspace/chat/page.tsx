@@ -4,6 +4,7 @@ import { auth } from "@/auth";
 import { listThreadMessages } from "@/lib/chat/thread";
 import { listCatalogSourcesAllPages } from "@/lib/sources/list-catalog";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { configuredChatModelCapabilities } from "@/lib/chat/response-length";
 import { ChatSurface } from "./chat-surface";
 import styles from "./chat.module.css";
 
@@ -56,6 +57,7 @@ export default async function ChatPage() {
       <ChatSurface
         initialMessages={initial.messages}
         catalog={catalog}
+        modelCapabilities={configuredChatModelCapabilities()}
       />
     </div>
   );

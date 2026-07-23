@@ -21,6 +21,7 @@ import type {
   RawMessageStreamEvent,
 } from "@anthropic-ai/sdk/resources/messages";
 import { getServerEnv } from "@/lib/config";
+import { getClaudeModelCapabilities } from "@/lib/llm/claude-model-capabilities";
 
 /** Default Claude model when `ANTHROPIC_MODEL` is unset. Cheap + fast for chat. */
 const DEFAULT_CLAUDE_MODEL = "claude-haiku-4-5";
@@ -50,7 +51,7 @@ export type ClaudeStreamResult = Readonly<{
 export type AnthropicCreateBody = {
   model: string;
   max_tokens: number;
-  temperature: number;
+  temperature?: number;
   system: string;
   messages: MessageParam[];
   stream: true;
@@ -59,7 +60,7 @@ export type AnthropicCreateBody = {
 export type AnthropicCreateNonStreamingBody = {
   model: string;
   max_tokens: number;
-  temperature: number;
+  temperature?: number;
   system: string;
   messages: MessageParam[];
 };
@@ -100,6 +101,8 @@ export type StreamClaudeRagResponseParams = Readonly<{
   model?: string;
   /** Optional override; defaults to `DEFAULT_MAX_TOKENS`. */
   maxTokens?: number;
+  /** Optional override; defaults to the conservative grounded-chat value. */
+  temperature?: number;
   /** Abort signal forwarded to the SDK so client disconnects stop billing. */
   signal?: AbortSignal;
 }>;
@@ -163,12 +166,14 @@ export async function* streamClaudeRagResponse(
   const client = resolveAnthropicClient(deps);
   const model = resolveModel(params.model);
   const maxTokens = params.maxTokens ?? DEFAULT_MAX_TOKENS;
+  const temperature = params.temperature ?? DEFAULT_TEMPERATURE;
+  const capabilities = getClaudeModelCapabilities(model);
 
   const stream = await client.messages.create(
     {
       model,
       max_tokens: maxTokens,
-      temperature: DEFAULT_TEMPERATURE,
+      ...(capabilities.supportsTemperature ? { temperature } : {}),
       system: params.system,
       messages: params.messages as MessageParam[],
       stream: true,
@@ -269,12 +274,15 @@ export async function callClaudeCompletion(
   const client = resolveAnthropicClient(deps);
   const model = resolveModel(params.model);
   const maxTokens = params.maxTokens ?? DEFAULT_MAX_TOKENS;
+  const capabilities = getClaudeModelCapabilities(model);
 
   const message = await client.messages.create(
     {
       model,
       max_tokens: maxTokens,
-      temperature: DEFAULT_TEMPERATURE,
+      ...(capabilities.supportsTemperature
+        ? { temperature: DEFAULT_TEMPERATURE }
+        : {}),
       system: params.system,
       messages: params.messages as MessageParam[],
     },

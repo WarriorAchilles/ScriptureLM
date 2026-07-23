@@ -192,6 +192,22 @@ describe("chat messages API", () => {
     expect(response.status).toBe(400);
   });
 
+  it("rejects POST with invalid developer settings", async () => {
+    const user = await createTestUser("bad-developer-settings");
+    mockAuthenticatedUser(user.id, user.email);
+
+    const response = await POST(
+      buildPostRequest({
+        content: "hello",
+        developerSettings: { retrievalLimit: 500 },
+      }),
+    );
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({
+      error: expect.stringContaining("retrievalLimit"),
+    });
+  });
+
   it("persists three messages and returns them in chronological order", async () => {
     const user = await createTestUser("round-trip");
     mockAuthenticatedUser(user.id, user.email);

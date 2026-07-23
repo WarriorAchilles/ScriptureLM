@@ -288,6 +288,57 @@ describe("RAG chat streaming", () => {
     );
   });
 
+  it("applies developer retrieval and generation settings", async () => {
+    const user = await createTestUser("developer-settings");
+    mockSession(user.id, user.email);
+    vi.mocked(retrieveContext).mockResolvedValue([buildScriptureChunk()]);
+    vi.mocked(streamClaudeRagResponse).mockImplementation(
+      buildClaudeStubStream(["Configured answer."]),
+    );
+
+    const response = await POST(
+      buildPostRequest({
+        message: "Configured question?",
+        developerSettings: {
+          retrievalLimit: 21,
+          maxChunksPerSource: 2,
+          minimumUniqueSources: 4,
+          maximumDistance: 0.62,
+          scriptureRatio: 0.7,
+          model: "sonnet",
+          maxOutputTokens: 4096,
+          temperature: 0.4,
+          targetWordCount: 650,
+          historyTokenBudget: 2500,
+          includeConversationHistory: false,
+          useHistoryInRetrieval: false,
+        },
+      }),
+    );
+    expect(response.status).toBe(200);
+    await readSseFrames(response);
+
+    expect(retrieveContext).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: "Configured question?",
+        limit: 21,
+        maxChunksPerSource: 2,
+        minimumUniqueSources: 4,
+        maximumDistance: 0.62,
+        scriptureRatio: 0.7,
+      }),
+    );
+    expect(streamClaudeRagResponse).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: getServerEnv().anthropicModelSonnet,
+        maxTokens: 4096,
+        temperature: 0.4,
+        system: expect.stringContaining("approximately 650 words"),
+      }),
+      expect.anything(),
+    );
+  });
+
   it("emits the fixed refusal substring without calling Claude when retrieval is empty", async () => {
     const user = await createTestUser("refusal");
     mockSession(user.id, user.email);

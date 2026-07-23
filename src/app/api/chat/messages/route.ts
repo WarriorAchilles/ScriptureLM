@@ -13,9 +13,14 @@ import {
   type ChatSourceScope,
 } from "@/lib/chat/source-scope";
 import {
+  claudeModelForKey,
   claudeModelForResponseLength,
   parseChatResponseLength,
 } from "@/lib/chat/response-length";
+import {
+  parseChatDeveloperSettings,
+  type ChatDeveloperSettings,
+} from "@/lib/chat/developer-settings";
 
 export const runtime = "nodejs";
 
@@ -122,6 +127,7 @@ export async function POST(request: Request): Promise<Response> {
     content: parsed.content,
     sourceScope: validation.scope,
     claudeModel: parsed.claudeModel,
+    developerSettings: parsed.developerSettings,
     abortSignal: request.signal,
   });
 
@@ -141,7 +147,12 @@ export async function POST(request: Request): Promise<Response> {
 }
 
 type ParsedRequest =
-  | { content: string; sourceScope: ChatSourceScope; claudeModel?: string }
+  | {
+      content: string;
+      sourceScope: ChatSourceScope;
+      developerSettings: ChatDeveloperSettings;
+      claudeModel?: string;
+    }
   | { error: string; status: number };
 
 function parseRequestBody(body: unknown): ParsedRequest {
@@ -178,11 +189,26 @@ function parseRequestBody(body: unknown): ParsedRequest {
   if (!lengthParse.ok) {
     return { error: lengthParse.error, status: 400 };
   }
+  const rawDeveloperSettings = (body as { developerSettings?: unknown })
+    .developerSettings;
+  const developerSettingsParse = parseChatDeveloperSettings(
+    rawDeveloperSettings,
+  );
+  if (!developerSettingsParse.ok) {
+    return { error: developerSettingsParse.error, status: 400 };
+  }
   const claudeModel =
-    lengthParse.value !== undefined
-      ? claudeModelForResponseLength(lengthParse.value)
-      : undefined;
-  return { content: trimmed, sourceScope: scopeParse.scope, claudeModel };
+    rawDeveloperSettings === undefined
+      ? lengthParse.value !== undefined
+        ? claudeModelForResponseLength(lengthParse.value)
+        : undefined
+      : claudeModelForKey(developerSettingsParse.value.model);
+  return {
+    content: trimmed,
+    sourceScope: scopeParse.scope,
+    developerSettings: developerSettingsParse.value,
+    ...(claudeModel ? { claudeModel } : {}),
+  };
 }
 
 /**
@@ -195,6 +221,7 @@ function buildSseStream(params: {
   content: string;
   sourceScope: ChatSourceScope;
   claudeModel?: string;
+  developerSettings: ChatDeveloperSettings;
   abortSignal: AbortSignal;
 }): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
@@ -212,6 +239,7 @@ function buildSseStream(params: {
             userId: params.userId,
             userMessageContent: params.content,
             sourceScope: params.sourceScope,
+            developerSettings: params.developerSettings,
             ...(params.claudeModel ? { claudeModel: params.claudeModel } : {}),
             signal: params.abortSignal,
           },

@@ -186,66 +186,203 @@
 .chatToolbar {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 0.75rem 1rem;
   flex-shrink: 0;
   margin-bottom: 0.5rem;
 }
 
-.responseLengthField {
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-  min-width: min(100%, 16rem);
+.developerSettings {
+  flex: 1 1 36rem;
+  min-width: min(100%, 20rem);
+  border: 1px solid color-mix(in oklch, var(--slm-text) 14%, transparent);
+  border-radius: 9px;
+  background: color-mix(in oklch, var(--slm-text) 3%, transparent);
 }
 
-.responseLengthLabel {
+.developerSettingsSummary {
+  padding: 0.45rem 0.7rem;
   font-size: 0.8125rem;
-  font-weight: 500;
-  color: color-mix(in oklch, var(--slm-text) 78%, transparent);
-}
-
-.responseLengthSelect {
-  font: inherit;
-  padding: 0.4rem 0.65rem;
-  padding-right: 1.9rem;
-  font-size: 0.8125rem;
-  font-weight: 500;
-  border-radius: 8px;
-  border: 1px solid color-mix(in oklch, var(--slm-text) 18%, transparent);
-  background-color: color-mix(in oklch, var(--slm-text) 4%, transparent);
-  color: var(--slm-text);
+  font-weight: 600;
   cursor: pointer;
-  max-width: 100%;
-  appearance: none;
-  /* Native option list: without this, Chromium often shows a light popup with
-     grey-on-white options on dark app themes (see sources `pageSizeSelect`). */
-  color-scheme: light dark;
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='currentColor' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'><path d='M3 4.5l3 3 3-3'/></svg>");
-  background-repeat: no-repeat;
-  background-position: right 0.55rem center;
-  background-size: 0.75rem;
+  user-select: none;
 }
 
-/* Chromium / Firefox honor these on `<option>` so the open list stays readable. */
-.responseLengthSelect option {
-  color: var(--slm-text);
-  background-color: var(--slm-input-bg);
+.developerSettingsSummary:hover {
+  background: color-mix(in oklch, var(--slm-text) 5%, transparent);
 }
 
-.responseLengthSelect:hover:not(:disabled) {
-  background-color: color-mix(in oklch, var(--slm-text) 7%, transparent);
-}
-
-.responseLengthSelect:focus-visible {
+.developerSettingsSummary:focus-visible {
   outline: 2px solid color-mix(in oklch, var(--slm-text) 45%, transparent);
   outline-offset: 2px;
 }
 
-.responseLengthSelect:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+.developerSettingsBody {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(14rem, 1fr));
+  gap: 0.85rem;
+  padding: 0.8rem;
+  border-top: 1px solid color-mix(in oklch, var(--slm-text) 10%, transparent);
+}
+
+.developerSettingsGroup {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem 0.75rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0.75rem;
+  border: 1px solid color-mix(in oklch, var(--slm-text) 10%, transparent);
+  border-radius: 8px;
+}
+
+.developerSettingsGroup legend {
+  padding: 0 0.3rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: color-mix(in oklch, var(--slm-text) 65%, transparent);
+}
+
+.developerSettingsField {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+  font-family: var(--font-geist-mono), monospace;
+  font-size: 0.72rem;
+  color: color-mix(in oklch, var(--slm-text) 75%, transparent);
+}
+
+.developerSettingsField input[type="number"],
+.developerSettingsField select {
+  width: 100%;
+  min-width: 0;
+  padding: 0.38rem 0.5rem;
+  border: 1px solid color-mix(in oklch, var(--slm-text) 18%, transparent);
+  border-radius: 6px;
+  background: var(--slm-input-bg);
+  color: var(--slm-text);
+  font: inherit;
+  color-scheme: light dark;
+}
+
+.developerSettingsField input:focus-visible,
+.developerSettingsField select:focus-visible {
+  outline: 2px solid color-mix(in oklch, var(--slm-text) 45%, transparent);
+  outline-offset: 1px;
+}
+
+.developerSettingsCheckbox {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  grid-column: 1 / -1;
+  padding: 0.35rem 0;
+}
+
+.developerSettingsCheckbox input {
+  width: 1rem;
+  height: 1rem;
+  accent-color: var(--slm-accent);
+}
+
+.developerSettingsHint {
+  align-self: end;
+  min-width: 0;
+  margin: 0;
+  padding: 0.4rem 0;
+  font-size: 0.7rem;
+  line-height: 1.35;
+  color: color-mix(in oklch, var(--slm-text) 55%, transparent);
+}
+
+.developerSettingsSlider {
+  grid-column: 1 / -1;
+  gap: 0.35rem;
+}
+
+.developerSettingsSliderHeader,
+.developerSettingsSliderScale {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.developerSettingsSliderHeader output {
+  min-width: 2.8rem;
+  color: var(--slm-text);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.developerSettingsSlider input[type="range"] {
+  width: 100%;
+  height: 1.25rem;
+  margin: 0;
+  accent-color: var(--slm-accent);
+  cursor: grab;
+}
+
+.developerSettingsSlider input[type="range"]:active {
+  cursor: grabbing;
+}
+
+.developerSettingsSliderScale {
+  color: color-mix(in oklch, var(--slm-text) 48%, transparent);
+  font-size: 0.65rem;
+}
+
+.developerSettingsActions {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.developerSettingsActions button {
+  padding: 0.38rem 0.65rem;
+  border: 1px solid color-mix(in oklch, var(--slm-text) 18%, transparent);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--slm-text);
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.developerSettingsActions output {
+  font-size: 0.72rem;
+  color: color-mix(in oklch, var(--slm-text) 55%, transparent);
+}
+
+@media (max-width: 1040px) {
+  .developerSettingsBody {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 560px) {
+  .developerSettingsGroup {
+    grid-template-columns: 1fr;
+  }
+
+  .developerSettingsCheckbox {
+    grid-column: auto;
+  }
+
+  .developerSettingsSlider {
+    grid-column: auto;
+  }
+
+  .developerSettingsActions {
+    grid-column: auto;
+    align-items: flex-start;
+    flex-direction: column;
+  }
 }
 
 .clearHistoryButton {
