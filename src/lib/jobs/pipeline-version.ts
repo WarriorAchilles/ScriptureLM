@@ -1,4 +1,5 @@
 import { getServerEnv } from "@/lib/config";
+import { embeddingIndex } from "@/lib/embeddings/provider";
 import { TEXT_EXTRACTION_VERSION } from "@/lib/ingest/run-extract-and-chunk";
 
 /**
@@ -7,6 +8,6 @@ import { TEXT_EXTRACTION_VERSION } from "@/lib/ingest/run-extract-and-chunk";
  */
 export function computePipelineVersion(): string {
   const env = getServerEnv();
-  const modelId = env.bedrockEmbeddingModelId.trim() || "unset";
+  const modelId = embeddingIndex(env.workspaceMode).modelId || "unset";
   return `${TEXT_EXTRACTION_VERSION}|embed:${modelId}`;
 }

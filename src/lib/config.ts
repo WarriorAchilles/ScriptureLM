@@ -10,10 +10,13 @@
  * them into the process environment as today.
  */
 
+import type { WorkspaceMode } from "./workspace-mode";
+
 export type StorageBackend = "filesystem" | "s3";
 
 export type ServerEnv = Readonly<{
   databaseUrl: string;
+  workspaceMode: WorkspaceMode;
   /** Optional reference URL; app runtime still uses `databaseUrl` only (see README). */
   databaseUrlRdsDev: string;
   /** Where raw source blobs are stored (Step 06). */
@@ -95,8 +98,7 @@ function resolveAuthSecret(): string {
 }
 
 /**
- * Blob storage for source files (Step 06). When unset: `filesystem` in development/test,
- * `s3` in production builds (aligns with typical AWS deploy).
+ * Blob storage for source files. Local mode defaults to the filesystem.
  */
 export function resolveStorageBackend(): StorageBackend {
   const raw = trimOrEmpty(process.env.STORAGE_BACKEND).toLowerCase();
@@ -106,7 +108,21 @@ export function resolveStorageBackend(): StorageBackend {
   if (raw === "s3") {
     return "s3";
   }
-  return process.env.NODE_ENV === "production" ? "s3" : "filesystem";
+  return process.env.NODE_ENV === "production" && resolveWorkspaceMode() === "cloud"
+    ? "s3"
+    : "filesystem";
+}
+
+function resolveWorkspaceMode(): WorkspaceMode {
+  const raw = trimOrEmpty(process.env.SCRIPTURELM_MODE) || "local";
+  if (raw === "local" || raw === "cloud") return raw;
+  throw new Error("SCRIPTURELM_MODE must be local or cloud.");
+}
+
+export function hasCloudModeConfig(env: Pick<ServerEnv,
+  "anthropicApiEnabled" | "anthropicApiKey" | "awsRegion" | "bedrockEmbeddingModelId"
+>): boolean {
+  return env.anthropicApiEnabled && Boolean(env.anthropicApiKey && env.awsRegion && env.bedrockEmbeddingModelId);
 }
 
 function missingName(name: string): Error {
@@ -140,18 +156,13 @@ function parseEmbeddingDimensions(): number {
 export function assertStrictServerEnv(): void {
   assertNonEmpty("DATABASE_URL", trimOrEmpty(process.env.DATABASE_URL));
 
-  assertNonEmpty("AWS_REGION", trimOrEmpty(process.env.AWS_REGION));
-  assertNonEmpty("S3_BUCKET", trimOrEmpty(process.env.S3_BUCKET));
-  assertNonEmpty(
-    "BEDROCK_EMBEDDING_MODEL_ID",
-    trimOrEmpty(process.env.BEDROCK_EMBEDDING_MODEL_ID),
-  );
-  if (trimOrEmpty(process.env.ANTHROPIC_API_ENABLED) === "1") {
-    assertNonEmpty("ANTHROPIC_API_KEY", trimOrEmpty(process.env.ANTHROPIC_API_KEY));
-  }
   assertNonEmpty("OPERATOR_INGEST_SECRET", trimOrEmpty(process.env.OPERATOR_INGEST_SECRET));
 
   const blobBackend = resolveStorageBackend();
+  if (blobBackend === "s3") {
+    assertNonEmpty("AWS_REGION", trimOrEmpty(process.env.AWS_REGION));
+    assertNonEmpty("S3_BUCKET", trimOrEmpty(process.env.S3_BUCKET));
+  }
   if (blobBackend === "filesystem") {
     assertNonEmpty(
       "SOURCE_STORAGE_ROOT",
@@ -164,12 +175,16 @@ export function assertStrictServerEnv(): void {
     throw missingName("AUTH_SECRET (or NEXTAUTH_SECRET as fallback)");
   }
 
-  if (!hasAwsCredentialChain()) {
+  if ((blobBackend === "s3" || trimOrEmpty(process.env.SQS_QUEUE_URL)) && !hasAwsCredentialChain()) {
     throw new Error(
       "Missing AWS credentials for strict mode: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, " +
         "or AWS_PROFILE (see AWS SDK config), or run with an IAM role (e.g. App Runner / Lambda).",
     );
   }
+  if (trimOrEmpty(process.env.ANTHROPIC_API_ENABLED) === "1") {
+    assertNonEmpty("ANTHROPIC_API_KEY", trimOrEmpty(process.env.ANTHROPIC_API_KEY));
+  }
+  assertWorkspaceModeConfig(buildServerEnv());
 }
 
 function assertMinimalDevServerEnv(): void {
@@ -179,6 +194,7 @@ function assertMinimalDevServerEnv(): void {
 function buildServerEnv(): ServerEnv {
   return {
     databaseUrl: trimOrEmpty(process.env.DATABASE_URL),
+    workspaceMode: resolveWorkspaceMode(),
     databaseUrlRdsDev: trimOrEmpty(process.env.DATABASE_URL_RDS_DEV),
     storageBackend: resolveStorageBackend(),
     sourceStorageRoot: trimOrEmpty(process.env.SOURCE_STORAGE_ROOT),
@@ -208,6 +224,12 @@ function buildServerEnv(): ServerEnv {
   };
 }
 
+function assertWorkspaceModeConfig(env: ServerEnv): void {
+  if (env.workspaceMode === "cloud" && !hasCloudModeConfig(env)) {
+    throw new Error("Cloud mode requires ANTHROPIC_API_ENABLED=1, ANTHROPIC_API_KEY, AWS_REGION, and BEDROCK_EMBEDDING_MODEL_ID.");
+  }
+}
+
 let cachedEnv: ServerEnv | undefined;
 let strictStartupValidated = false;
 
@@ -231,7 +253,9 @@ export function getServerEnv(): ServerEnv {
   } else {
     assertMinimalDevServerEnv();
   }
-  cachedEnv = buildServerEnv();
+  const env = buildServerEnv();
+  assertWorkspaceModeConfig(env);
+  cachedEnv = env;
   return cachedEnv;
 }
 

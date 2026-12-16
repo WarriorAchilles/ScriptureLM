@@ -12,6 +12,7 @@ vi.mock("@/auth", () => ({
 }));
 
 import { auth } from "@/auth";
+import type { Session } from "next-auth";
 import { GET } from "@/app/api/sources/route";
 import {
   deriveSourceTitle,
@@ -204,11 +205,11 @@ describe("cursor helpers", () => {
 
 describe("GET /api/sources", () => {
   beforeEach(() => {
-    vi.mocked(auth).mockReset();
+    vi.mocked(auth as () => Promise<Session | null>).mockReset();
   });
 
   it("returns 401 when there is no session", async () => {
-    vi.mocked(auth).mockResolvedValue(null);
+    vi.mocked(auth as () => Promise<Session | null>).mockResolvedValue(null);
 
     const response = await GET(buildRequest());
 
@@ -257,7 +258,7 @@ describe("GET /api/sources", () => {
       },
     });
 
-    vi.mocked(auth).mockResolvedValue({
+    vi.mocked(auth as () => Promise<Session | null>).mockResolvedValue({
       user: {
         id: user.id,
         email: user.email,

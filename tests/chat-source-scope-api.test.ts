@@ -53,6 +53,7 @@ vi.mock("@/lib/llm/ollama", async () => {
 });
 
 import { auth } from "@/auth";
+import type { Session } from "next-auth";
 import { POST } from "@/app/api/chat/messages/route";
 import { retrieveContext } from "@/lib/retrieval";
 
@@ -82,7 +83,7 @@ async function createTestUser(prefix: string) {
 }
 
 function mockAuthenticatedUser(userId: string, email: string) {
-  vi.mocked(auth).mockResolvedValue({
+  vi.mocked(auth as () => Promise<Session | null>).mockResolvedValue({
     user: { id: userId, email, name: null, image: null },
     expires: new Date(Date.now() + 60_000).toISOString(),
   });
@@ -141,7 +142,7 @@ afterEach(async () => {
 
 describe("POST /api/chat/messages with source scope (Step 14)", () => {
   beforeEach(() => {
-    vi.mocked(auth).mockReset();
+    vi.mocked(auth as () => Promise<Session | null>).mockReset();
     vi.mocked(retrieveContext).mockReset().mockResolvedValue([]);
   });
 

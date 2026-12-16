@@ -1,10 +1,10 @@
 /**
  * Operator CLI: register every `*.md` under one or more directories, then run the full
- * pipeline (extract/chunk + Bedrock embeddings) for each source — same outcome as
+ * pipeline (extract/chunk + embeddings for the server's mode) for each source — same outcome as
  * `register-source` + `jobs-enqueue ingest` + worker, in one process.
  *
  * Requires `OPERATOR_INGEST_SECRET` and the same env as single-file ingest (DB, blob
- * storage, AWS/Bedrock for embeddings).
+ * storage, and the configured embedding backend).
  *
  * Usage:
  *   npx tsx scripts/bulk-ingest-markdown.ts --root ./data/sources/branham-md --corpus sermon

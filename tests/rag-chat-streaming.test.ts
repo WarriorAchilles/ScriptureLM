@@ -40,6 +40,7 @@ vi.mock("@/lib/llm/claude", async () => {
 });
 
 import { auth } from "@/auth";
+import type { Session } from "next-auth";
 import { POST } from "@/app/api/chat/messages/route";
 import { retrieveContext, type RetrievedChunk } from "@/lib/retrieval";
 import { streamClaudeRagResponse } from "@/lib/llm/claude";
@@ -69,7 +70,7 @@ afterEach(async () => {
 });
 
 beforeEach(() => {
-  vi.mocked(auth).mockReset();
+  vi.mocked(auth as () => Promise<Session | null>).mockReset();
   vi.mocked(retrieveContext).mockReset();
   vi.mocked(streamClaudeRagResponse).mockReset();
   vi.mocked(streamOllamaResponse).mockReset();
@@ -78,6 +79,8 @@ beforeEach(() => {
 function enableClaude() {
   vi.stubEnv("ANTHROPIC_API_ENABLED", "1");
   vi.stubEnv("ANTHROPIC_API_KEY", "test-key");
+  vi.stubEnv("AWS_REGION", "us-east-2");
+  vi.stubEnv("BEDROCK_EMBEDDING_MODEL_ID", "amazon.titan-embed-text-v2:0");
   resetServerEnvCacheForTests();
 }
 
@@ -95,7 +98,7 @@ async function createTestUser(prefix: string) {
 }
 
 function mockSession(userId: string, email: string) {
-  vi.mocked(auth).mockResolvedValue({
+  vi.mocked(auth as () => Promise<Session | null>).mockResolvedValue({
     user: { id: userId, email, name: null, image: null },
     expires: new Date(Date.now() + 60_000).toISOString(),
   });
@@ -251,6 +254,7 @@ describe("RAG chat streaming", () => {
     expect(doneData.message.citations?.C2?.heading).toContain("63-0728");
 
     expect(streamClaudeRagResponse).not.toHaveBeenCalled();
+    expect(retrieveContext).toHaveBeenCalledWith(expect.objectContaining({ mode: "local" }));
     expect(streamOllamaResponse).toHaveBeenCalledTimes(1);
     const [{ system, messages }] = vi.mocked(streamOllamaResponse).mock.calls[0];
     expect(system).toContain("[C1]");
@@ -315,7 +319,7 @@ describe("RAG chat streaming", () => {
     const response = await POST(
       buildPostRequest({
         message: "Configured question?",
-        provider: "claude",
+        mode: "cloud",
         developerSettings: {
           retrievalLimit: 21,
           maxChunksPerSource: 2,
@@ -337,6 +341,7 @@ describe("RAG chat streaming", () => {
 
     expect(retrieveContext).toHaveBeenCalledWith(
       expect.objectContaining({
+        mode: "cloud",
         query: "Configured question?",
         limit: 21,
         maxChunksPerSource: 2,

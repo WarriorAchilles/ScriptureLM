@@ -42,6 +42,7 @@ vi.mock("@/lib/llm/ollama", async () => {
 });
 
 import { auth } from "@/auth";
+import type { Session } from "next-auth";
 import { POST as postSourceSummary } from "@/app/api/summaries/source/route";
 import { POST as postLibrarySummary } from "@/app/api/summaries/library/route";
 import { callOllamaCompletion } from "@/lib/llm/ollama";
@@ -73,7 +74,7 @@ async function createTestUser(prefix: string) {
 }
 
 function mockAuthenticatedUser(userId: string, email: string) {
-  vi.mocked(auth).mockResolvedValue({
+  vi.mocked(auth as () => Promise<Session | null>).mockResolvedValue({
     user: { id: userId, email, name: null, image: null },
     expires: new Date(Date.now() + 60_000).toISOString(),
   });
@@ -123,7 +124,7 @@ function buildLocalResult(text: string) {
 }
 
 beforeEach(() => {
-  vi.mocked(auth).mockReset();
+  vi.mocked(auth as () => Promise<Session | null>).mockReset();
   vi.mocked(callOllamaCompletion).mockReset();
 });
 

@@ -8,11 +8,13 @@
  */
 import "dotenv/config";
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PrismaClient, type SourceCorpus } from "@prisma/client";
 import { resetServerEnvCacheForTests } from "@/lib/config";
 import { retrieveContext } from "@/lib/retrieval";
 import { formatVectorLiteral } from "@/lib/embeddings/pg-vector";
+import { LOCAL_EMBEDDING_MODEL } from "@/lib/embeddings/provider";
+import { embedChunksForSource } from "@/lib/embeddings/embed-chunks-for-source";
 
 const EMBEDDING_DIMENSIONS = 1024;
 const prisma = new PrismaClient();
@@ -86,8 +88,9 @@ async function createChunkWithVector(
   });
   if (vector) {
     await prisma.$executeRawUnsafe(
-      `UPDATE chunks SET embedding = $1::vector, embedding_model = 'test-model' WHERE id = $2::uuid`,
+      `UPDATE chunks SET local_embedding = $1::vector, local_embedding_model = $2 WHERE id = $3::uuid`,
       formatVectorLiteral(vector),
+      LOCAL_EMBEDDING_MODEL,
       chunk.id,
     );
   }
@@ -95,6 +98,57 @@ async function createChunkWithVector(
 }
 
 describe("retrieveContext", () => {
+  it("adds the local index to the same passages and ranks each mode using its own vectors", async ({ skip }) => {
+    if (!databaseReady) {
+      skip();
+      return;
+    }
+    const sourceId = await createReadySource("sermon", "SharedLibrary");
+    const localFirst = await createChunkWithVector(sourceId, "Local match", null);
+    const cloudFirst = await createChunkWithVector(sourceId, "Cloud match", null);
+    const cloudModel = "test-bedrock-model";
+    await prisma.$executeRaw`
+      UPDATE chunks
+      SET embedding = CASE WHEN id = ${cloudFirst}::uuid THEN
+        ${formatVectorLiteral(unitVectorAtAngle(0))}::vector
+      ELSE ${formatVectorLiteral(unitVectorAtAngle(Math.PI / 2))}::vector END,
+      embedding_model = ${cloudModel}
+      WHERE source_id = ${sourceId}::uuid
+    `;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_, init) => {
+      const { input } = JSON.parse(String(init?.body)) as { input: string[] };
+      return Response.json({ embeddings: input.map((text) =>
+        unitVectorAtAngle(text === "Cloud match" ? Math.PI / 2 : 0),
+      ) });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const request = { query: "Match", limit: 1, sourceIds: [sourceId] };
+      await expect(retrieveContext({ ...request, mode: "local" }, { prismaClient: prisma }))
+        .rejects.toThrow("local search index is incomplete");
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(await embedChunksForSource(sourceId, { mode: "local", prismaClient: prisma }))
+        .toMatchObject({ status: "success", embeddedCount: 2 });
+      expect(await embedChunksForSource(sourceId, { mode: "local", prismaClient: prisma }))
+        .toMatchObject({ status: "success", embeddedCount: 0 });
+      const local = await retrieveContext({ ...request, mode: "local" }, { prismaClient: prisma });
+      const bedrockSend = vi.fn().mockResolvedValue({
+        body: new TextEncoder().encode(JSON.stringify({ embedding: unitVectorAtAngle(0) })),
+      });
+      const cloud = await retrieveContext({ ...request, mode: "cloud" }, {
+        prismaClient: prisma,
+        bedrock: { modelId: cloudModel, client: { send: bedrockSend } },
+      });
+      expect(local[0]).toMatchObject({ chunkId: localFirst, sourceId });
+      expect(cloud[0]).toMatchObject({ chunkId: cloudFirst, sourceId });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(bedrockSend).toHaveBeenCalledTimes(1);
+      expect(await prisma.chunk.count({ where: { sourceId } })).toBe(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("returns the nearest chunk first for the injected query vector", async ({
     skip,
   }) => {

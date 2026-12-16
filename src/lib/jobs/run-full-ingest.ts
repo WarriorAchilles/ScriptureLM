@@ -1,6 +1,7 @@
 import type { EmbedChunksForSourceDeps } from "@/lib/embeddings/embed-chunks-for-source";
 import { embedChunksForSource } from "@/lib/embeddings/embed-chunks-for-source";
-import { runExtractAndChunk } from "@/lib/ingest/run-extract-and-chunk";
+import { runExtractAndChunk, TEXT_EXTRACTION_VERSION } from "@/lib/ingest/run-extract-and-chunk";
+import prisma from "@/lib/prisma";
 
 export type FullIngestPipelineResult =
   | { ok: true; chunkCount: number; embeddedCount: number }
@@ -14,16 +15,24 @@ export async function runFullIngestPipeline(
   sourceId: string,
   embedDeps?: EmbedChunksForSourceDeps,
 ): Promise<FullIngestPipelineResult> {
-  const extract = await runExtractAndChunk(sourceId);
-  if (extract.status === "skipped") {
-    return {
-      ok: false,
-      stage: "extract",
-      message: "source deleted or unavailable",
-    };
+  const db = embedDeps?.prismaClient ?? prisma;
+  const existing = await db.source.findUnique({
+    where: { id: sourceId },
+    select: { deletedAt: true, textExtractionVersion: true, _count: { select: { chunks: true } } },
+  });
+  if (!existing || existing.deletedAt) {
+    return { ok: false, stage: "extract", message: "source deleted or unavailable" };
   }
-  if (extract.status === "failed") {
-    return { ok: false, stage: "extract", message: extract.errorMessage };
+  let chunkCount = existing._count.chunks;
+  if (existing.textExtractionVersion !== TEXT_EXTRACTION_VERSION || chunkCount === 0) {
+    const extract = await runExtractAndChunk(sourceId);
+    if (extract.status === "skipped") {
+      return { ok: false, stage: "extract", message: "source deleted or unavailable" };
+    }
+    if (extract.status === "failed") {
+      return { ok: false, stage: "extract", message: extract.errorMessage };
+    }
+    chunkCount = extract.chunkCount;
   }
 
   const embed = await embedChunksForSource(sourceId, embedDeps);
@@ -37,10 +46,13 @@ export async function runFullIngestPipeline(
   if (embed.status === "failed") {
     return { ok: false, stage: "embed", message: embed.errorMessage };
   }
+  if (embed.sourceStatus !== "READY") {
+    return { ok: false, stage: "embed", message: "source still has passages without an embedding" };
+  }
 
   return {
     ok: true,
-    chunkCount: extract.chunkCount,
+    chunkCount,
     embeddedCount: embed.embeddedCount,
   };
 }

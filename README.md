@@ -26,24 +26,33 @@ The UI and API are a **Next.js** (App Router) app in this repo (see Step 01 in [
 
 **pgvector:** after migrations, `SELECT extname FROM pg_extension WHERE extname = 'vector'` should return a row on the compose database.
 
-## Model providers
+## Local and Cloud modes
 
-Chat and both summary modes default to local generation through [Ollama](https://ollama.com/download). Start Ollama and install the default model once.
+**Local** is the default. Ollama embeds source passages and search queries, streams chat replies, and generates both kinds of summary. Start [Ollama](https://ollama.com/download), download the models once, and apply the database migration.
 
 ```powershell
 ollama pull qwen3:4b-instruct
+ollama pull qwen3-embedding:0.6b
+npm run db:migrate
+npm run embeddings:backfill -- local
 ```
 
-ScriptureLM connects to `http://127.0.0.1:11434` from the Next.js server. To use another installed model or an Ollama instance reachable from that server, set `OLLAMA_MODEL` or `OLLAMA_BASE_URL` in `.env`. The default context window is 16,384 tokens. Set `OLLAMA_CONTEXT_TOKENS` to suit the model and available memory.
+The backfill adds missing embeddings from existing PostgreSQL passages. It keeps the same source and passage IDs, preserves existing Bedrock embeddings, and can be resumed by running the same command again. If an index is incomplete, chat asks you to finish the backfill for that mode before searching the affected sources.
 
-To enable Claude, add the following to `.env` and restart ScriptureLM. Use the **Model provider** selector in Chat or Summaries to switch between Ollama and Claude. Each page opens with Ollama selected, and a failed local request stays local.
+ScriptureLM connects to `http://127.0.0.1:11434` from the Next.js server. Set `OLLAMA_BASE_URL` to use a different Ollama server and `OLLAMA_MODEL` to use another generation model. `OLLAMA_CONTEXT_TOKENS` defaults to 16,384 for generation. The local index uses `qwen3-embedding:0.6b`. For offline operation, use a local `DATABASE_URL`, filesystem source storage, and password sign-in.
+
+**Cloud** uses Claude for generation and Bedrock for embeddings. Set the following in `.env`, configure AWS credentials or an IAM role with Bedrock access, and restart ScriptureLM.
 
 ```dotenv
 ANTHROPIC_API_ENABLED="1"
 ANTHROPIC_API_KEY="your-key"
+AWS_REGION="us-east-2"
+BEDROCK_EMBEDDING_MODEL_ID="amazon.titan-embed-text-v2:0"
 ```
 
-Chat still uses AWS Bedrock to embed the retrieval query, and source indexing still uses Bedrock for embeddings. Selecting Claude sends the generation prompt and its source excerpts to Anthropic.
+The **Workspace mode** selector on Workspace, Chat, and Summaries remembers your choice in that browser. A hosted deployment can set `SCRIPTURELM_MODE=cloud` to open in Cloud mode by default. The server's default mode also determines which index ingestion writes. Run `npm run embeddings:backfill -- local` or `npm run embeddings:backfill -- cloud` to add new passages to the other index. The Cloud backfill makes billable Bedrock calls for missing passages. Cloud chat sends the retrieval query to Bedrock and sends the generation prompt, retrieved excerpts, and any enabled conversation history to Anthropic.
+
+Both modes use the same configured database and library. For a separate hosted deployment, copy the library database and use source storage accessible from that deployment if it will ingest or reprocess original files.
 
 ## Local development — database
 

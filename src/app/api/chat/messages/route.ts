@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { auth } from "@/auth";
-import { parseLlmProvider } from "@/lib/llm/provider";
-import type { LlmProvider } from "@/lib/llm/types";
+import { parseWorkspaceMode } from "@/lib/workspace-mode-server";
+import type { WorkspaceMode } from "@/lib/workspace-mode";
 import { clearThreadMessages, listThreadMessages } from "@/lib/chat/thread";
 import {
   EmptyMessageError,
@@ -128,7 +128,7 @@ export async function POST(request: Request): Promise<Response> {
     userId,
     content: parsed.content,
     sourceScope: validation.scope,
-    provider: parsed.provider,
+    mode: parsed.mode,
     claudeModel: parsed.claudeModel,
     developerSettings: parsed.developerSettings,
     abortSignal: request.signal,
@@ -154,7 +154,7 @@ type ParsedRequest =
       content: string;
       sourceScope: ChatSourceScope;
       developerSettings: ChatDeveloperSettings;
-      provider: LlmProvider;
+      mode: WorkspaceMode;
       claudeModel?: string;
     }
   | { error: string; status: number };
@@ -201,10 +201,10 @@ function parseRequestBody(body: unknown): ParsedRequest {
   if (!developerSettingsParse.ok) {
     return { error: developerSettingsParse.error, status: 400 };
   }
-  const generation = parseLlmProvider(body);
+  const generation = parseWorkspaceMode(body);
   if ("error" in generation) return generation;
   let claudeModel: string | undefined;
-  if (generation.provider === "claude") {
+  if (generation.mode === "cloud") {
     if (rawDeveloperSettings !== undefined) {
       claudeModel = claudeModelForKey(developerSettingsParse.value.model);
     } else if (lengthParse.value !== undefined) {
@@ -215,7 +215,7 @@ function parseRequestBody(body: unknown): ParsedRequest {
     content: trimmed,
     sourceScope: scopeParse.scope,
     developerSettings: developerSettingsParse.value,
-    provider: generation.provider,
+    mode: generation.mode,
     ...(claudeModel ? { claudeModel } : {}),
   };
 }
@@ -229,7 +229,7 @@ function buildSseStream(params: {
   userId: string;
   content: string;
   sourceScope: ChatSourceScope;
-  provider: LlmProvider;
+  mode: WorkspaceMode;
   claudeModel?: string;
   developerSettings: ChatDeveloperSettings;
   abortSignal: AbortSignal;
@@ -249,7 +249,7 @@ function buildSseStream(params: {
             userId: params.userId,
             userMessageContent: params.content,
             sourceScope: params.sourceScope,
-            provider: params.provider,
+            mode: params.mode,
             developerSettings: params.developerSettings,
             ...(params.claudeModel ? { claudeModel: params.claudeModel } : {}),
             signal: params.abortSignal,

@@ -39,7 +39,9 @@ import {
   type ChatSourceScope,
 } from "@/lib/chat/source-scope";
 import { streamLlmResponse } from "@/lib/llm/provider";
-import type { LlmProvider, LlmResult } from "@/lib/llm/types";
+import type { LlmResult } from "@/lib/llm/types";
+import type { WorkspaceMode } from "@/lib/workspace-mode";
+import { providerForMode } from "@/lib/workspace-mode-server";
 import { buildCitationsFromLabeledChunks } from "@/lib/chat/citations";
 import {
   DEFAULT_CHAT_DEVELOPER_SETTINGS,
@@ -51,7 +53,7 @@ export type RunRagTurnParams = Readonly<{
   userMessageContent: string;
   /** Preset-form scope from the UI. Defaults to `{ mode: "all" }`. */
   sourceScope?: ChatSourceScope;
-  provider?: LlmProvider;
+  mode: WorkspaceMode;
   /**
    * Claude model id (from `responseLength` tier on the API). When omitted,
    * `streamClaudeRagResponse` uses `ANTHROPIC_MODEL` / its default.
@@ -170,6 +172,8 @@ export async function* runRagTurn(
     ? buildRetrievalQuery(retrievalHistory, trimmed)
     : trimmed;
   const retrievedChunks = await retrieve({
+    mode: params.mode,
+    signal: params.signal,
     query: retrievalQuery,
     limit: retrievalLimit,
     sourceIds: retrievalScope.sourceIds,
@@ -218,7 +222,7 @@ export async function* runRagTurn(
   const stream = streamResponse({
     system: systemPrompt,
     messages: messagesForModel,
-    provider: params.provider,
+    provider: providerForMode(params.mode),
     claudeModel: params.claudeModel,
     maxTokens: developerSettings.maxOutputTokens,
     temperature: developerSettings.temperature,

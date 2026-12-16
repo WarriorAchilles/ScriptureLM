@@ -3,7 +3,6 @@ import Link from "next/link";
 import { auth } from "@/auth";
 import { listCatalogSourcesAllPages } from "@/lib/sources/list-catalog";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { isClaudeAvailable } from "@/lib/llm/provider";
 import { SummariesSurface } from "./summaries-surface";
 import styles from "./summaries.module.css";
 
@@ -52,7 +51,7 @@ export default async function SummariesPage() {
         </div>
       </header>
 
-      <SummariesSurface catalog={catalog} claudeAvailable={isClaudeAvailable()} />
+      <SummariesSurface catalog={catalog} />
     </div>
   );
 }

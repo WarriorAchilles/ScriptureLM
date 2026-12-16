@@ -7,9 +7,7 @@
  * Invariants:
  *  - Always joins `sources` to exclude soft-deleted (`deleted_at IS NOT NULL`) and
  *    non-ready sources. "Non-hidden ready sources" per the step doc == this filter.
- *  - Uses the pgvector cosine-distance operator (`<=>`); Titan v2 vectors are
- *    normalized at embed time (see `src/lib/embeddings/bedrock.ts`), so cosine
- *    distance is the correct metric for nearest-neighbour ranking.
+ *  - Uses pgvector cosine distance within the selected model's index.
  *  - When neither `sourceIds` nor `corpus` is provided we run a simple quota split
  *    (`k/2` scripture + `k/2` sermon) to mitigate sermon-chunk dominance over
  *    Bible chunks (§5.3). The `other` corpus is intentionally excluded from the
@@ -19,11 +17,11 @@
 
 import { Prisma, type PrismaClient } from "@prisma/client";
 import prisma from "@/lib/prisma";
-import {
-  embedTextWithBedrock,
-  type EmbedTextsBedrockOptions,
-} from "@/lib/embeddings/bedrock";
+import type { EmbedTextsBedrockOptions } from "@/lib/embeddings/bedrock";
+import { embedForIndex, embeddingIndex, missingEmbedding, type EmbeddingIndex } from "@/lib/embeddings/provider";
 import { formatVectorLiteral } from "@/lib/embeddings/pg-vector";
+import { getServerEnv } from "@/lib/config";
+import type { WorkspaceMode } from "@/lib/workspace-mode";
 import {
   deriveSourceTitle,
   extractFilenameFromStorageKey,
@@ -33,6 +31,8 @@ export type RetrievalCorpus = "scripture" | "sermon" | "other";
 
 export type RetrieveContextParams = Readonly<{
   query: string;
+  mode?: WorkspaceMode;
+  signal?: AbortSignal;
   /** Requested neighbour count `k`. Clamped to `[1, MAX_RETRIEVAL_LIMIT]`. */
   limit: number;
   /**
@@ -73,7 +73,7 @@ export type RetrieveContextDeps = Readonly<{
   prismaClient?: PrismaClient;
   bedrock?: EmbedTextsBedrockOptions;
   /**
-   * Inject a pre-computed query embedding to skip Bedrock entirely (tests, or
+   * Inject a pre-computed query embedding to skip the model call (tests, or
    * future re-use when the same query is embedded once per thread turn).
    */
   queryEmbedding?: readonly number[];
@@ -97,18 +97,10 @@ type RawSearchRow = {
   distance: number | string;
 };
 
-/**
- * Runs vector search against `chunks` joined to `sources`, applying the scope
- * filters. The SQL is built with `Prisma.sql` so all parameters are driver-bound
- * (no string interpolation of user input).
- */
-async function runVectorSearch(
-  database: PrismaClient,
-  vectorLiteral: string,
-  limit: number,
+function visibleScope(
   scopedSourceIds: readonly string[] | null,
   corpus: RetrievalCorpus | null,
-): Promise<RetrievedChunk[]> {
+) {
   const sourceIdFilter =
     scopedSourceIds && scopedSourceIds.length > 0
       ? Prisma.sql`AND c.source_id = ANY(ARRAY[${Prisma.join(
@@ -123,6 +115,18 @@ async function runVectorSearch(
     ? Prisma.sql`AND s.corpus::text = ${corpus}`
     : Prisma.empty;
 
+  return Prisma.sql`s.deleted_at IS NULL AND s.status = 'READY' ${sourceIdFilter} ${corpusFilter}`;
+}
+
+async function runVectorSearch(
+  database: PrismaClient,
+  index: EmbeddingIndex,
+  vectorLiteral: string,
+  limit: number,
+  scopedSourceIds: readonly string[] | null,
+  corpus: RetrievalCorpus | null,
+): Promise<RetrievedChunk[]> {
+  const vector = Prisma.raw(`c.${index.vectorColumn}`);
   const rows = await database.$queryRaw<RawSearchRow[]>(Prisma.sql`
     SELECT
       c.id AS chunk_id,
@@ -134,15 +138,12 @@ async function runVectorSearch(
       s.bible_translation,
       s.sermon_catalog_id,
       s.storage_key,
-      (c.embedding <=> ${vectorLiteral}::vector) AS distance
+      (${vector} <=> ${vectorLiteral}::vector) AS distance
     FROM chunks c
     JOIN sources s ON s.id = c.source_id
-    WHERE c.embedding IS NOT NULL
-      AND s.deleted_at IS NULL
-      AND s.status::text = 'READY'
-      ${sourceIdFilter}
-      ${corpusFilter}
-    ORDER BY c.embedding <=> ${vectorLiteral}::vector
+    WHERE ${visibleScope(scopedSourceIds, corpus)}
+      AND NOT ${missingEmbedding(index)}
+    ORDER BY ${vector} <=> ${vectorLiteral}::vector
     LIMIT ${limit}
   `);
 
@@ -235,15 +236,34 @@ export async function retrieveContext(
     return [];
   }
 
-  const queryVector = deps.queryEmbedding
-    ? Array.from(deps.queryEmbedding)
-    : await embedTextWithBedrock(trimmedQuery, deps.bedrock ?? {});
+  const mode = params.mode ?? getServerEnv().workspaceMode;
+  const index = embeddingIndex(mode, deps.bedrock);
+  const hasExplicitScope = scopedSourceIds !== null || Boolean(params.corpus);
+  if (!deps.queryEmbedding) {
+    const [status] = await database.$queryRaw<{ missing: boolean }[]>`
+      SELECT EXISTS (
+        SELECT 1 FROM chunks c JOIN sources s ON s.id = c.source_id
+        WHERE ${visibleScope(scopedSourceIds, params.corpus ?? null)}
+          ${hasExplicitScope ? Prisma.empty : Prisma.sql`AND s.corpus IN ('scripture', 'sermon')`}
+          AND ${missingEmbedding(index)}
+      ) AS missing
+    `;
+    if (status.missing) {
+      throw new Error(`The ${mode} search index is incomplete for these sources. Run npm run embeddings:backfill -- ${mode} and try again.`);
+    }
+  }
+
+  const queryVector = deps.queryEmbedding ?? (await embedForIndex(mode, [trimmedQuery], {
+    kind: "query",
+    bedrock: deps.bedrock,
+    signal: params.signal,
+  }))[0]!;
   const vectorLiteral = formatVectorLiteral(queryVector);
 
-  const hasExplicitScope = scopedSourceIds !== null || Boolean(params.corpus);
   if (hasExplicitScope) {
     const candidates = await runVectorSearch(
       database,
+      index,
       vectorLiteral,
       MAX_RETRIEVAL_LIMIT,
       scopedSourceIds,
@@ -270,6 +290,7 @@ export async function retrieveContext(
   const [scriptureRows, sermonRows] = await Promise.all([
     runVectorSearch(
       database,
+      index,
       vectorLiteral,
       MAX_RETRIEVAL_LIMIT,
       null,
@@ -277,6 +298,7 @@ export async function retrieveContext(
     ),
     runVectorSearch(
       database,
+      index,
       vectorLiteral,
       MAX_RETRIEVAL_LIMIT,
       null,

@@ -31,6 +31,7 @@ vi.mock("@/lib/retrieval", async () => {
 });
 
 import { auth } from "@/auth";
+import type { Session } from "next-auth";
 import { DELETE, GET, POST } from "@/app/api/chat/messages/route";
 import { retrieveContext } from "@/lib/retrieval";
 import { REFUSAL_SUBSTRING } from "@/lib/chat/rag-prompt";
@@ -60,7 +61,7 @@ async function createTestUser(prefix: string) {
 }
 
 function mockAuthenticatedUser(userId: string, email: string) {
-  vi.mocked(auth).mockResolvedValue({
+  vi.mocked(auth as () => Promise<Session | null>).mockResolvedValue({
     user: { id: userId, email, name: null, image: null },
     expires: new Date(Date.now() + 60_000).toISOString(),
   });
@@ -124,24 +125,24 @@ afterEach(async () => {
 
 describe("chat messages API", () => {
   beforeEach(() => {
-    vi.mocked(auth).mockReset();
+    vi.mocked(auth as () => Promise<Session | null>).mockReset();
     vi.mocked(retrieveContext).mockReset().mockResolvedValue([]);
   });
 
   it("returns 401 on GET without a session", async () => {
-    vi.mocked(auth).mockResolvedValue(null);
+    vi.mocked(auth as () => Promise<Session | null>).mockResolvedValue(null);
     const response = await GET();
     expect(response.status).toBe(401);
   });
 
   it("returns 401 on POST without a session", async () => {
-    vi.mocked(auth).mockResolvedValue(null);
+    vi.mocked(auth as () => Promise<Session | null>).mockResolvedValue(null);
     const response = await POST(buildPostRequest({ content: "hello" }));
     expect(response.status).toBe(401);
   });
 
   it("returns 401 on DELETE without a session", async () => {
-    vi.mocked(auth).mockResolvedValue(null);
+    vi.mocked(auth as () => Promise<Session | null>).mockResolvedValue(null);
     const response = await DELETE();
     expect(response.status).toBe(401);
   });

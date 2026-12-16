@@ -10,18 +10,6 @@ export function isClaudeAvailable(): boolean {
 
 const CLAUDE_DISABLED = "Claude API is disabled. Enable it in the server configuration to use Claude.";
 
-export function parseLlmProvider(body: unknown):
-  | { provider: LlmProvider }
-  | { error: string; status: number } {
-  const provider = (body as { provider?: unknown } | null)?.provider;
-  if (provider === undefined || provider === "local") return { provider: "local" };
-  if (provider !== "claude") {
-    return { error: "`provider` must be local or claude", status: 400 };
-  }
-  if (!isClaudeAvailable()) return { error: CLAUDE_DISABLED, status: 403 };
-  return { provider };
-}
-
 type GenerationRequest = LlmRequest & {
   provider?: LlmProvider;
   claudeModel?: string;

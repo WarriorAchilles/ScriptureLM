@@ -8,7 +8,7 @@ import {
   parseReindexPayload,
 } from "@/lib/jobs/payloads";
 import { runFullIngestPipeline } from "@/lib/jobs/run-full-ingest";
-import type { EmbedChunksForSourceDeps } from "@/lib/embeddings/embed-chunks-for-source";
+import { sourceHasCurrentEmbeddings, type EmbedChunksForSourceDeps } from "@/lib/embeddings/embed-chunks-for-source";
 
 export type ExecuteJobOutcome =
   | { kind: "completed"; detail?: string }
@@ -135,7 +135,8 @@ async function handleIngest(
   const currentVersion = computePipelineVersion();
   if (
     source.status === "READY" &&
-    payloadVersion === currentVersion
+    payloadVersion === currentVersion &&
+    await sourceHasCurrentEmbeddings(sourceId, { ...embedDeps, prismaClient: db })
   ) {
     await markJobCompleted(
       db,

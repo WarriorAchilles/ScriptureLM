@@ -1,204 +1,133 @@
-import type { PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 import { getServerEnv } from "@/lib/config";
 import prisma from "@/lib/prisma";
-import {
-  embedTextsWithBedrock,
-  type EmbedTextsBedrockOptions,
-} from "@/lib/embeddings/bedrock";
-import { formatVectorLiteral } from "@/lib/embeddings/pg-vector";
-
-/** One Titan request per chunk; tune batch size vs Bedrock rate limits (Step 08). */
-const DEFAULT_EMBED_CHUNK_BATCH_SIZE = 24;
-
-type PendingChunkRow = {
-  id: string;
-  content: string;
-};
+import type { WorkspaceMode } from "@/lib/workspace-mode";
+import type { EmbedTextsBedrockOptions } from "./bedrock";
+import { formatVectorLiteral } from "./pg-vector";
+import { embedForIndex, embeddingIndex, missingEmbedding, type EmbeddingIndex } from "./provider";
 
 export type EmbedChunksForSourceDeps = Readonly<{
   prismaClient?: PrismaClient;
   bedrock?: EmbedTextsBedrockOptions;
-  /** Max chunks to embed per Bedrock round-trip group (default 24). */
+  mode?: WorkspaceMode;
   chunkBatchSize?: number;
 }>;
 
 export type EmbedChunksForSourceResult =
   | { status: "skipped"; reason: "source_not_found" | "deleted" }
-  | {
-      status: "success";
-      embeddedCount: number;
-      sourceStatus: "READY" | "PROCESSING";
-    }
+  | { status: "success"; embeddedCount: number; sourceStatus: "READY" | "PROCESSING" }
   | { status: "failed"; errorMessage: string };
 
-function logEmbeddingBatch(payload: {
-  sourceId: string;
-  embeddedCount: number;
-  durationMs: number;
-  error?: string;
-}): void {
-  const line = JSON.stringify({
-    level: payload.error ? "error" : "info",
-    event: payload.error ? "embedding_batch_failed" : "embedding_batch",
-    sourceId: payload.sourceId,
-    embeddedCount: payload.embeddedCount,
-    durationMs: payload.durationMs,
-    ...(payload.error ? { error: payload.error } : {}),
-  });
-  if (payload.error) {
-    console.error(line);
-  } else {
-    console.info(line);
-  }
+type PendingChunk = { id: string; content: string };
+
+function sourceEmbeddingMode(deps: EmbedChunksForSourceDeps): WorkspaceMode {
+  return deps.mode ?? (deps.bedrock ? "cloud" : getServerEnv().workspaceMode);
 }
 
-async function loadPendingChunks(
-  db: PrismaClient,
+export async function sourceHasCurrentEmbeddings(
   sourceId: string,
-): Promise<PendingChunkRow[]> {
-  return db.$queryRaw<PendingChunkRow[]>`
-    SELECT c.id, c.content
-    FROM chunks c
-    WHERE c.source_id = ${sourceId}::uuid
-      AND c.embedding IS NULL
-    ORDER BY (c.metadata->>'chunk_index')::int NULLS LAST, c.id
+  deps: EmbedChunksForSourceDeps = {},
+): Promise<boolean> {
+  const db = deps.prismaClient ?? prisma;
+  const index = embeddingIndex(sourceEmbeddingMode(deps), deps.bedrock);
+  const [result] = await db.$queryRaw<{ complete: boolean }[]>`
+    SELECT COUNT(*) > 0 AND COUNT(*) FILTER (WHERE ${missingEmbedding(index)}) = 0 AS complete
+    FROM chunks c WHERE c.source_id = ${sourceId}::uuid
   `;
+  return result.complete;
 }
 
-async function updateChunkEmbedding(
+async function writeEmbeddingBatch(
   db: PrismaClient,
-  chunkId: string,
-  vector: readonly number[],
-  embeddingModel: string,
-): Promise<void> {
-  const literal = formatVectorLiteral(vector);
-  await db.$executeRawUnsafe(
-    `UPDATE chunks SET embedding = $1::vector, embedding_model = $2 WHERE id = $3::uuid`,
-    literal,
-    embeddingModel,
-    chunkId,
+  batch: readonly PendingChunk[],
+  mode: WorkspaceMode,
+  index: EmbeddingIndex,
+  bedrock?: EmbedTextsBedrockOptions,
+): Promise<number> {
+  const vectors = await embedForIndex(mode, batch.map(({ content }) => content), {
+    kind: "passage",
+    bedrock,
+  });
+  const values = batch.map(({ id }, position) =>
+    Prisma.sql`(${id}::uuid, ${formatVectorLiteral(vectors[position]!)}::vector)`,
   );
+  return db.$executeRaw(Prisma.sql`
+    UPDATE chunks c
+    SET ${Prisma.raw(index.vectorColumn)} = v.embedding,
+        ${Prisma.raw(index.modelColumn)} = ${index.modelId}
+    FROM (VALUES ${Prisma.join(values)}) AS v(id, embedding)
+    JOIN chunks target ON target.id = v.id
+    JOIN sources s ON s.id = target.source_id
+    WHERE c.id = v.id AND s.deleted_at IS NULL AND ${missingEmbedding(index)}
+  `);
 }
 
-async function refreshSourceStatusAfterEmbeddings(
-  db: PrismaClient,
-  sourceId: string,
-): Promise<"READY" | "PROCESSING"> {
-  const counts = await db.$queryRaw<{ total: bigint; missing: bigint }[]>`
-    SELECT
-      COUNT(*)::bigint AS total,
-      COUNT(*) FILTER (WHERE embedding IS NULL)::bigint AS missing
-    FROM chunks
-    WHERE source_id = ${sourceId}::uuid
-  `;
-  const row = counts[0];
-  if (!row || row.total === BigInt(0)) {
-    return "PROCESSING";
-  }
-  if (row.missing !== BigInt(0)) {
-    return "PROCESSING";
-  }
-  await db.source.update({
-    where: { id: sourceId },
-    data: { status: "READY", errorMessage: null },
-  });
-  return "READY";
-}
-
-/**
- * Embeds all chunks for a source that still have `embedding IS NULL`, writes `embedding_model`,
- * and sets `Source.status` to `READY` when every chunk has an embedding (Step 08).
- * Skips sources with `deleted_at` set.
- */
 export async function embedChunksForSource(
   sourceId: string,
   deps: EmbedChunksForSourceDeps = {},
 ): Promise<EmbedChunksForSourceResult> {
   const db = deps.prismaClient ?? prisma;
-  const env = getServerEnv();
-  const modelId =
-    deps.bedrock?.modelId ?? env.bedrockEmbeddingModelId;
-  const embeddingDimensions =
-    deps.bedrock?.embeddingDimensions ?? env.embeddingDimensions;
-  const chunkBatchSize =
-    deps.chunkBatchSize ?? DEFAULT_EMBED_CHUNK_BATCH_SIZE;
-
-  if (!modelId) {
-    return {
-      status: "failed",
-      errorMessage: "Missing BEDROCK_EMBEDDING_MODEL_ID (server config).",
-    };
-  }
-
+  const mode = sourceEmbeddingMode(deps);
+  const index = embeddingIndex(mode, deps.bedrock);
+  const batchSize = deps.chunkBatchSize ?? (mode === "local" ? 64 : 24);
   const source = await db.source.findUnique({ where: { id: sourceId } });
-  if (!source) {
-    return { status: "skipped", reason: "source_not_found" };
-  }
-  if (source.deletedAt) {
-    return { status: "skipped", reason: "deleted" };
-  }
+  if (!source) return { status: "skipped", reason: "source_not_found" };
+  if (source.deletedAt) return { status: "skipped", reason: "deleted" };
 
-  let totalEmbedded = 0;
-
+  let embeddedCount = 0;
   try {
+    let cursor: string | undefined;
     while (true) {
-      const pending = await loadPendingChunks(db, sourceId);
-      if (pending.length === 0) {
-        const sourceStatus = await refreshSourceStatusAfterEmbeddings(
-          db,
-          sourceId,
-        );
-        return {
-          status: "success",
-          embeddedCount: totalEmbedded,
-          sourceStatus,
-        };
-      }
-
-      const batch = pending.slice(0, chunkBatchSize);
-      const texts = batch.map((row) => row.content);
-      const batchStart = Date.now();
-
-      let vectors: number[][];
-      try {
-        vectors = await embedTextsWithBedrock(texts, {
-          ...deps.bedrock,
-          modelId,
-          embeddingDimensions,
-        });
-      } catch (error) {
-        const message =
-          error instanceof Error ? error.message : String(error);
-        logEmbeddingBatch({
-          sourceId,
-          embeddedCount: 0,
-          durationMs: Date.now() - batchStart,
-          error: message.slice(0, 500),
-        });
-        throw error;
-      }
-
-      for (let index = 0; index < batch.length; index += 1) {
-        const chunkRow = batch[index]!;
-        const vector = vectors[index]!;
-        await updateChunkEmbedding(
-          db,
-          chunkRow.id,
-          vector,
-          modelId,
-        );
-      }
-
-      totalEmbedded += batch.length;
-      logEmbeddingBatch({
-        sourceId,
-        embeddedCount: batch.length,
-        durationMs: Date.now() - batchStart,
-      });
+      const batch = await db.$queryRaw<PendingChunk[]>(Prisma.sql`
+        SELECT c.id, c.content FROM chunks c
+        WHERE c.source_id = ${sourceId}::uuid AND ${missingEmbedding(index)}
+          ${cursor ? Prisma.sql`AND c.id > ${cursor}::uuid` : Prisma.empty}
+        ORDER BY c.id LIMIT ${batchSize}
+      `);
+      if (batch.length === 0) break;
+      embeddedCount += await writeEmbeddingBatch(db, batch, mode, index, deps.bedrock);
+      cursor = batch.at(-1)!.id;
     }
+
+    if (await sourceHasCurrentEmbeddings(sourceId, deps)) {
+      await db.source.updateMany({
+        where: { id: sourceId, deletedAt: null },
+        data: { status: "READY", errorMessage: null },
+      });
+      return { status: "success", embeddedCount, sourceStatus: "READY" };
+    }
+    return { status: "success", embeddedCount, sourceStatus: "PROCESSING" };
   } catch (error) {
-    const errorMessage =
-      error instanceof Error ? error.message : String(error);
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    console.error(JSON.stringify({ event: "embedding_batch_failed", sourceId, mode, error: errorMessage }));
     return { status: "failed", errorMessage };
+  }
+}
+
+/** Builds a second index from stored passages without changing source or chunk IDs. */
+export async function backfillEmbeddings(
+  mode: WorkspaceMode,
+  options: {
+    prismaClient?: PrismaClient;
+    bedrock?: EmbedTextsBedrockOptions;
+    onProgress?: (written: number) => void;
+  } = {},
+): Promise<number> {
+  const db = options.prismaClient ?? prisma;
+  const index = embeddingIndex(mode, options.bedrock);
+  const batchSize = mode === "local" ? 64 : 24;
+  let written = 0;
+  let cursor: string | undefined;
+  while (true) {
+    const batch = await db.$queryRaw<PendingChunk[]>(Prisma.sql`
+      SELECT c.id, c.content FROM chunks c JOIN sources s ON s.id = c.source_id
+      WHERE s.status = 'READY' AND s.deleted_at IS NULL AND ${missingEmbedding(index)}
+        ${cursor ? Prisma.sql`AND c.id > ${cursor}::uuid` : Prisma.empty}
+      ORDER BY c.id LIMIT ${batchSize}
+    `);
+    if (batch.length === 0) return written;
+    written += await writeEmbeddingBatch(db, batch, mode, index, options.bedrock);
+    cursor = batch.at(-1)!.id;
+    options.onProgress?.(written);
   }
 }

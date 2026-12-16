@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { LlmProviderSelect } from "@/components/llm-provider-select";
-import { resetServerEnvCacheForTests } from "@/lib/config";
+import { WorkspaceModeSelect } from "@/components/workspace-mode-select";
+import { WorkspaceModeProvider } from "@/components/workspace-mode-provider";
+import { assertStrictServerEnv, resetServerEnvCacheForTests } from "@/lib/config";
 import { callClaudeCompletion } from "@/lib/llm/claude";
-import { callLlmCompletion, parseLlmProvider, streamLlmResponse } from "@/lib/llm/provider";
+import { callLlmCompletion, streamLlmResponse } from "@/lib/llm/provider";
+import { embedForIndex } from "@/lib/embeddings/provider";
+import { parseWorkspaceMode } from "@/lib/workspace-mode-server";
 import type { LlmRequest } from "@/lib/llm/types";
 
 vi.mock("@/lib/llm/claude", () => ({
@@ -23,6 +26,9 @@ beforeEach(() => {
   vi.stubEnv("REQUIRE_FULL_ENV", "");
   vi.stubEnv("ANTHROPIC_API_ENABLED", "");
   vi.stubEnv("ANTHROPIC_API_KEY", "test-key");
+  vi.stubEnv("SCRIPTURELM_MODE", "local");
+  vi.stubEnv("AWS_REGION", "us-east-2");
+  vi.stubEnv("BEDROCK_EMBEDDING_MODEL_ID", "amazon.titan-embed-text-v2:0");
   vi.stubEnv("OLLAMA_BASE_URL", "");
   vi.stubEnv("OLLAMA_MODEL", "");
   vi.stubEnv("OLLAMA_CONTEXT_TOKENS", "");
@@ -37,30 +43,26 @@ afterEach(() => {
 });
 
 describe("model provider selection", () => {
-  it("shows the provider picker only when Claude is available and selects local by default", () => {
-    const props = {
-      provider: "local" as const,
-      disabled: false,
-      onChange: vi.fn(),
+  it("shows the mode picker only when cloud is available and selects local by default", () => {
+    const renderPicker = (cloudAvailable: boolean) => {
+      const children = createElement(WorkspaceModeSelect, {});
+      return renderToStaticMarkup(createElement(WorkspaceModeProvider, {
+        initialMode: "local",
+        cloudAvailable,
+        children,
+      }));
     };
-    const localOnly = renderToStaticMarkup(createElement(LlmProviderSelect, {
-      ...props,
-      claudeAvailable: false,
-    }));
-    const bothProviders = renderToStaticMarkup(createElement(LlmProviderSelect, {
-      ...props,
-      claudeAvailable: true,
-    }));
-    expect(localOnly).toContain("Local model (Ollama)");
-    expect(localOnly).not.toContain("Claude API");
-    expect(bothProviders).toContain('<option value="local" selected=""');
-    expect(bothProviders).toContain('<option value="claude">Claude API</option>');
+    expect(renderPicker(false)).toContain("Local mode");
+    expect(renderPicker(false)).not.toContain("Cloud");
+    expect(renderPicker(true)).toContain('<option value="local" selected=""');
+    expect(renderPicker(true)).toContain('<option value="cloud">Cloud (Claude + Bedrock)</option>');
   });
 
   it("keeps Claude disabled when the key is present without the enable flag", () => {
-    expect(parseLlmProvider({})).toEqual({ provider: "local" });
-    expect(parseLlmProvider({ provider: "claude" })).toMatchObject({ status: 403 });
-    expect(parseLlmProvider({ provider: "other" })).toMatchObject({ status: 400 });
+    expect(parseWorkspaceMode({})).toEqual({ mode: "local" });
+    expect(parseWorkspaceMode({ provider: "claude" })).toMatchObject({ status: 403 });
+    expect(parseWorkspaceMode({ mode: "cloud" })).toMatchObject({ status: 403 });
+    expect(parseWorkspaceMode({ mode: "other" })).toMatchObject({ status: 400 });
     expect(() => callLlmCompletion({ ...request, provider: "claude" })).toThrow("disabled");
     expect(callClaudeCompletion).not.toHaveBeenCalled();
   });
@@ -68,7 +70,55 @@ describe("model provider selection", () => {
   it("requires a key even when Claude is enabled", () => {
     vi.stubEnv("ANTHROPIC_API_ENABLED", "1");
     vi.stubEnv("ANTHROPIC_API_KEY", "");
-    expect(parseLlmProvider({ provider: "claude" })).toMatchObject({ status: 403 });
+    expect(parseWorkspaceMode({ mode: "cloud" })).toMatchObject({ status: 403 });
+  });
+
+  it("requires Bedrock configuration and honors an explicitly configured cloud default", () => {
+    vi.stubEnv("ANTHROPIC_API_ENABLED", "1");
+    vi.stubEnv("BEDROCK_EMBEDDING_MODEL_ID", "");
+    expect(parseWorkspaceMode({ mode: "cloud" })).toMatchObject({ status: 403 });
+    vi.stubEnv("BEDROCK_EMBEDDING_MODEL_ID", "amazon.titan-embed-text-v2:0");
+    vi.stubEnv("SCRIPTURELM_MODE", "cloud");
+    resetServerEnvCacheForTests();
+    expect(parseWorkspaceMode({})).toEqual({ mode: "cloud" });
+    expect(parseWorkspaceMode({ mode: "local" })).toEqual({ mode: "local" });
+    expect(parseWorkspaceMode({ mode: "local", provider: "claude" })).toMatchObject({ status: 400 });
+  });
+
+  it("supports strict local startup without Anthropic or AWS configuration", () => {
+    vi.stubEnv("AWS_REGION", "");
+    vi.stubEnv("S3_BUCKET", "");
+    vi.stubEnv("SQS_QUEUE_URL", "");
+    vi.stubEnv("BEDROCK_EMBEDDING_MODEL_ID", "");
+    vi.stubEnv("ANTHROPIC_API_KEY", "");
+    vi.stubEnv("STORAGE_BACKEND", "filesystem");
+    vi.stubEnv("SOURCE_STORAGE_ROOT", "./data/sources");
+    vi.stubEnv("AUTH_SECRET", "test-secret");
+    vi.stubEnv("OPERATOR_INGEST_SECRET", "test-operator-secret");
+    expect(() => assertStrictServerEnv()).not.toThrow();
+  });
+
+  it("retries a rejected Ollama request and regenerates only invalid batch items", async () => {
+    const zero = Array<number>(1024).fill(0);
+    const valid = [1, ...zero.slice(1)];
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ error: "temporary batch failure" }, { status: 400 }))
+      .mockResolvedValueOnce(Response.json({ embeddings: [valid, zero] }))
+      .mockResolvedValueOnce(Response.json({ embeddings: [zero] }))
+      .mockResolvedValueOnce(Response.json({ embeddings: [zero] }))
+      .mockResolvedValueOnce(Response.json({ embeddings: [zero] }))
+      .mockResolvedValueOnce(Response.json({ embeddings: [valid] }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    expect(await embedForIndex("local", ["First", "Second"], { kind: "passage" }))
+      .toEqual([valid, valid]);
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body)).input).toEqual(["Second"]);
+    expect(JSON.parse(String(fetchMock.mock.calls[5][1]?.body))).toMatchObject({
+      input: ["Second"],
+      keep_alive: 0,
+      options: { num_gpu: 0 },
+    });
   });
 
   it("uses local generation by default even when Claude is enabled", async () => {
@@ -97,7 +147,7 @@ describe("model provider selection", () => {
     });
     expect(callClaudeCompletion).not.toHaveBeenCalled();
 
-    expect(parseLlmProvider({ provider: "claude" })).toEqual({ provider: "claude" });
+    expect(parseWorkspaceMode({ provider: "claude" })).toEqual({ mode: "cloud" });
     await callLlmCompletion({ ...request, provider: "claude", claudeModel: "claude-test" });
     expect(callClaudeCompletion).toHaveBeenCalledWith(expect.objectContaining({
       model: "claude-test",

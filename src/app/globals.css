@@ -1,5 +1,11 @@
 @import "./theme.css";
 
+:root {
+  --font-geist-sans: "Geist Variable";
+  --font-geist-mono: "Geist Mono Variable";
+  --font-auth: "Literata Variable";
+}
+
 html {
   height: 100%;
 }

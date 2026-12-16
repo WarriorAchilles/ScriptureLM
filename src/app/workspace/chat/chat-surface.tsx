@@ -49,8 +49,8 @@ import {
 } from "@/lib/chat/developer-settings";
 import { CitationAnchor } from "./citation-anchor";
 import { DeveloperSettingsPanel } from "./developer-settings-panel";
-import { LlmProviderSelect } from "@/components/llm-provider-select";
-import type { LlmProvider } from "@/lib/llm/types";
+import { WorkspaceModeSelect } from "@/components/workspace-mode-select";
+import { useWorkspaceMode } from "@/components/workspace-mode-provider";
 import { ScopePicker } from "./scope-picker";
 import styles from "./chat.module.css";
 
@@ -77,17 +77,15 @@ type ComposerScopeChip =
 export function ChatSurface({
   initialMessages,
   catalog,
-  claudeAvailable,
   modelCapabilities,
 }: {
   initialMessages: ChatMessageSummary[];
   catalog: readonly CatalogSourceSummary[];
-  claudeAvailable: boolean;
   modelCapabilities: ChatModelCapabilitiesByKey | null;
 }) {
   const [messages, setMessages] = useState<ChatMessageSummary[]>(initialMessages);
   const [draft, setDraft] = useState("");
-  const [provider, setProvider] = useState<LlmProvider>("local");
+  const { mode: workspaceMode } = useWorkspaceMode();
   const [isSending, setIsSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [clearError, setClearError] = useState<string | null>(null);
@@ -223,7 +221,7 @@ export function ChatSurface({
           message: content,
           sourceScope: scope,
           developerSettings,
-          provider: claudeAvailable ? provider : "local",
+          mode: workspaceMode,
         }),
         signal: controller.signal,
       });
@@ -295,7 +293,7 @@ export function ChatSurface({
       setIsSending(false);
       textareaRef.current?.focus();
     }
-  }, [draft, isSending, scope, developerSettings, customScopeInvalid, claudeAvailable, provider]);
+  }, [draft, isSending, scope, developerSettings, customScopeInvalid, workspaceMode]);
 
   const handleSubmit = useCallback(
     (event: FormEvent<HTMLFormElement>) => {
@@ -450,15 +448,10 @@ export function ChatSurface({
 
         <div className={styles.mainChat}>
           <div className={styles.chatToolbar}>
-            <LlmProviderSelect
-              provider={provider}
-              claudeAvailable={claudeAvailable}
-              disabled={isSending}
-              onChange={setProvider}
-            />
+            <WorkspaceModeSelect disabled={isSending} />
             <DeveloperSettingsPanel
               settings={developerSettings}
-              capabilities={provider === "claude" ? modelCapabilities?.[developerSettings.model] : undefined}
+              capabilities={workspaceMode === "cloud" ? modelCapabilities?.[developerSettings.model] : undefined}
               onChange={setDeveloperSettings}
               disabled={isSending}
             />

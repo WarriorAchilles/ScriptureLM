@@ -6,8 +6,8 @@
  *   npm run retrieve:smoke -- "what does the scripture say about grace?"
  *   npm run retrieve:smoke -- "the seven church ages" --corpus=sermon --limit=5
  *
- * Requires Bedrock credentials (calls Titan for the query embedding). For a
- * no-network sanity check against seeded toy vectors, run the retrieval tests
+ * Uses the configured workspace mode to embed the query. For a sanity check
+ * against seeded toy vectors without either provider, run the retrieval tests
  * (`npm test -- tests/retrieval.test.ts`).
  */
 import { config } from "dotenv";

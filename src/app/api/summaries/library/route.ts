@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/auth";
-import { parseLlmProvider } from "@/lib/llm/provider";
+import { parseWorkspaceMode, providerForMode } from "@/lib/workspace-mode-server";
 import { LocalModelError } from "@/lib/llm/ollama";
 import {
   parseChatSourceScope,
@@ -64,7 +64,7 @@ export async function POST(request: Request): Promise<Response> {
   if (!paramsParse.ok) {
     return NextResponse.json({ error: paramsParse.error }, { status: 400 });
   }
-  const generation = parseLlmProvider(body);
+  const generation = parseWorkspaceMode(body);
   if ("error" in generation) {
     return NextResponse.json({ error: generation.error }, { status: generation.status });
   }
@@ -101,7 +101,7 @@ export async function POST(request: Request): Promise<Response> {
       {
         candidateSources,
         params: paramsParse.params,
-        provider: generation.provider,
+        provider: providerForMode(generation.mode),
       },
       { signal: request.signal },
     );

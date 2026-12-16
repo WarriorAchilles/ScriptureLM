@@ -12,6 +12,7 @@ vi.mock("@/auth", () => ({
 }));
 
 import { auth } from "@/auth";
+import type { Session } from "next-auth";
 import { GET } from "@/app/api/workspace/shell/route";
 
 const prisma = new PrismaClient();
@@ -22,11 +23,11 @@ afterAll(async () => {
 
 describe("GET /api/workspace/shell", () => {
   beforeEach(() => {
-    vi.mocked(auth).mockReset();
+    vi.mocked(auth as () => Promise<Session | null>).mockReset();
   });
 
   it("returns 401 when there is no session", async () => {
-    vi.mocked(auth).mockResolvedValue(null);
+    vi.mocked(auth as () => Promise<Session | null>).mockResolvedValue(null);
 
     const response = await GET();
 
@@ -51,7 +52,7 @@ describe("GET /api/workspace/shell", () => {
       data: { notebookId: notebook.id, title: "Main" },
     });
 
-    vi.mocked(auth).mockResolvedValue({
+    vi.mocked(auth as () => Promise<Session | null>).mockResolvedValue({
       user: {
         id: user.id,
         email: user.email,

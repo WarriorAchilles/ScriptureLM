@@ -210,7 +210,7 @@ describe("pgvector similarity (toy vectors)", () => {
     });
 
     const extract = await runExtractAndChunk(sourceId, {
-      chunk: { maxChars: 400, overlap: 40 },
+      chunk: { maxChars: 120, overlap: 20 },
     });
     expect(extract.status).toBe("success");
 

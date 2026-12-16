@@ -4,6 +4,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { signOutAction } from "@/app/actions/sign-out";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { WorkspaceModeSelect } from "@/components/workspace-mode-select";
 import styles from "@/app/workspace/workspace.module.css";
 
 export default async function WorkspacePage() {
@@ -27,6 +28,7 @@ export default async function WorkspacePage() {
           <span className={styles.brand}>ScriptureLM</span>
         </Link>
         <div className={styles.headerActions}>
+          <WorkspaceModeSelect />
           <ThemeToggle variant="inline" />
           <form action={signOutAction}>
             <button type="submit" className={styles.signOut}>
