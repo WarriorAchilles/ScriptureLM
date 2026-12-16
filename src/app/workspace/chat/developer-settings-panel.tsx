@@ -2,6 +2,7 @@
 
 import type { ChangeEvent } from "react";
 import {
+  CHAT_DEVELOPER_PRESETS,
   CHAT_MODEL_KEYS,
   DEFAULT_CHAT_DEVELOPER_SETTINGS,
   type ChatDeveloperSettings,
@@ -27,6 +28,11 @@ export function DeveloperSettingsPanel({
   ) => {
     onChange({ ...settings, [key]: value });
   };
+  const activePreset = CHAT_DEVELOPER_PRESETS.find((preset) =>
+    Object.entries(preset.settings).every(
+      ([key, value]) => settings[key as keyof ChatDeveloperSettings] === value,
+    ),
+  );
 
   return (
     <details className={styles.developerSettings}>
@@ -34,6 +40,35 @@ export function DeveloperSettingsPanel({
         Developer settings
       </summary>
       <div className={styles.developerSettingsBody}>
+        <div className={styles.developerSettingsPreset}>
+          <label className={styles.developerSettingsField}>
+            <span>Preset</span>
+            <select
+              aria-describedby="developer-settings-preset-description"
+              value={activePreset?.id ?? ""}
+              disabled={disabled}
+              onChange={(event) => {
+                const preset = CHAT_DEVELOPER_PRESETS.find(
+                  ({ id }) => id === event.target.value,
+                );
+                if (preset) {
+                  onChange(preset.settings);
+                }
+              }}
+            >
+              <option value="" disabled>Custom</option>
+              {CHAT_DEVELOPER_PRESETS.map(({ id, label }) => (
+                <option key={id} value={id}>{label}</option>
+              ))}
+            </select>
+          </label>
+          <p
+            className={styles.developerSettingsHint}
+            id="developer-settings-preset-description"
+          >
+            {activePreset?.description ?? "Choose a preset to replace your custom settings."}
+          </p>
+        </div>
         <fieldset className={styles.developerSettingsGroup} disabled={disabled}>
           <legend>Retrieval</legend>
           <NumberField

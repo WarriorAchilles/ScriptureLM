@@ -226,6 +226,13 @@
   border-top: 1px solid color-mix(in oklch, var(--slm-text) 10%, transparent);
 }
 
+.developerSettingsPreset {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 12rem) minmax(0, 1fr);
+  gap: 0.25rem 0.75rem;
+}
+
 .developerSettingsGroup {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -366,6 +373,7 @@
 }
 
 @media (max-width: 560px) {
+  .developerSettingsPreset,
   .developerSettingsGroup {
     grid-template-columns: 1fr;
   }

@@ -1,10 +1,21 @@
 import { describe, expect, it } from "vitest";
 import {
+  CHAT_DEVELOPER_PRESETS,
   DEFAULT_CHAT_DEVELOPER_SETTINGS,
   parseChatDeveloperSettings,
 } from "@/lib/chat/developer-settings";
 
 describe("chat developer settings", () => {
+  it.each(CHAT_DEVELOPER_PRESETS)(
+    "accepts the $label preset through the chat settings parser",
+    ({ settings }) => {
+      expect(parseChatDeveloperSettings(settings)).toEqual({
+        ok: true,
+        value: settings,
+      });
+    },
+  );
+
   it("uses behavior-preserving defaults when omitted", () => {
     expect(parseChatDeveloperSettings(undefined)).toEqual({
       ok: true,

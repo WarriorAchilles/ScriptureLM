@@ -48,6 +48,64 @@ export const DEFAULT_CHAT_DEVELOPER_SETTINGS: ChatDeveloperSettings = {
   includeConversationHistory: true,
 };
 
+export const CHAT_DEVELOPER_PRESETS: readonly {
+  id: string;
+  label: string;
+  description: string;
+  settings: ChatDeveloperSettings;
+}[] = [
+  {
+    id: "default",
+    label: "Default",
+    description: "Use the standard retrieval and reply settings.",
+    settings: DEFAULT_CHAT_DEVELOPER_SETTINGS,
+  },
+  {
+    id: "quick-reply",
+    label: "Quick Reply",
+    description: "Use fewer passages and aim for a brief answer.",
+    settings: {
+      ...DEFAULT_CHAT_DEVELOPER_SETTINGS,
+      retrievalLimit: 8,
+      maxChunksPerSource: 4,
+      maxOutputTokens: 768,
+      targetWordCount: 150,
+      historyTokenBudget: 1_500,
+    },
+  },
+  {
+    id: "scripture-first",
+    label: "Scripture First",
+    description: "Favor Bible passages when searching both scripture and sermons.",
+    settings: {
+      ...DEFAULT_CHAT_DEVELOPER_SETTINGS,
+      retrievalLimit: 20,
+      maxChunksPerSource: 8,
+      minimumUniqueSources: 3,
+      scriptureRatio: 0.75,
+      temperature: 0.1,
+      targetWordCount: 350,
+    },
+  },
+  {
+    id: "deep-study",
+    label: "Deep Study",
+    description: "Search more sources, use conversation history in retrieval, and allow longer answers.",
+    settings: {
+      ...DEFAULT_CHAT_DEVELOPER_SETTINGS,
+      retrievalLimit: 30,
+      maxChunksPerSource: 8,
+      minimumUniqueSources: 5,
+      scriptureRatio: 0.5,
+      useHistoryInRetrieval: true,
+      model: "sonnet",
+      maxOutputTokens: 4_096,
+      targetWordCount: 800,
+      historyTokenBudget: 8_000,
+    },
+  },
+];
+
 export type ParsedChatDeveloperSettings =
   | { ok: true; value: ChatDeveloperSettings }
   | { ok: false; error: string };
