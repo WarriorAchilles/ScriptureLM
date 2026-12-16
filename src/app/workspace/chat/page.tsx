@@ -5,6 +5,7 @@ import { listThreadMessages } from "@/lib/chat/thread";
 import { listCatalogSourcesAllPages } from "@/lib/sources/list-catalog";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { configuredChatModelCapabilities } from "@/lib/chat/response-length";
+import { isClaudeAvailable } from "@/lib/llm/provider";
 import { ChatSurface } from "./chat-surface";
 import styles from "./chat.module.css";
 
@@ -32,6 +33,7 @@ export default async function ChatPage() {
     listThreadMessages(session.user.id),
     listCatalogSourcesAllPages(),
   ]);
+  const claudeAvailable = isClaudeAvailable();
 
   return (
     <div className={styles.shell}>
@@ -57,7 +59,8 @@ export default async function ChatPage() {
       <ChatSurface
         initialMessages={initial.messages}
         catalog={catalog}
-        modelCapabilities={configuredChatModelCapabilities()}
+        claudeAvailable={claudeAvailable}
+        modelCapabilities={claudeAvailable ? configuredChatModelCapabilities() : null}
       />
     </div>
   );

@@ -27,6 +27,7 @@ export type ServerEnv = Readonly<{
   bedrockEmbeddingModelId: string;
   /** Must match `chunks.embedding` column width and Titan `dimensions` (Step 08). */
   embeddingDimensions: number;
+  anthropicApiEnabled: boolean;
   anthropicApiKey: string;
   /** Chat tier: Short (Haiku). Default when `ANTHROPIC_MODEL_HAIKU` unset. */
   anthropicModelHaiku: string;
@@ -145,10 +146,9 @@ export function assertStrictServerEnv(): void {
     "BEDROCK_EMBEDDING_MODEL_ID",
     trimOrEmpty(process.env.BEDROCK_EMBEDDING_MODEL_ID),
   );
-  assertNonEmpty(
-    "ANTHROPIC_API_KEY",
-    trimOrEmpty(process.env.ANTHROPIC_API_KEY),
-  );
+  if (trimOrEmpty(process.env.ANTHROPIC_API_ENABLED) === "1") {
+    assertNonEmpty("ANTHROPIC_API_KEY", trimOrEmpty(process.env.ANTHROPIC_API_KEY));
+  }
   assertNonEmpty("OPERATOR_INGEST_SECRET", trimOrEmpty(process.env.OPERATOR_INGEST_SECRET));
 
   const blobBackend = resolveStorageBackend();
@@ -187,6 +187,7 @@ function buildServerEnv(): ServerEnv {
     s3Bucket: trimOrEmpty(process.env.S3_BUCKET),
     bedrockEmbeddingModelId: trimOrEmpty(process.env.BEDROCK_EMBEDDING_MODEL_ID),
     embeddingDimensions: parseEmbeddingDimensions(),
+    anthropicApiEnabled: trimOrEmpty(process.env.ANTHROPIC_API_ENABLED) === "1",
     anthropicApiKey: trimOrEmpty(process.env.ANTHROPIC_API_KEY),
     anthropicModelHaiku:
       trimOrEmpty(process.env.ANTHROPIC_MODEL_HAIKU) || "claude-haiku-4-5",

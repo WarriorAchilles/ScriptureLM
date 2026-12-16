@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/auth";
+import { parseLlmProvider } from "@/lib/llm/provider";
+import { LocalModelError } from "@/lib/llm/ollama";
 import {
   generateSourceSummary,
   parseSummaryParams,
@@ -71,17 +73,25 @@ export async function POST(request: Request): Promise<Response> {
   if (!paramsParse.ok) {
     return NextResponse.json({ error: paramsParse.error }, { status: 400 });
   }
+  const generation = parseLlmProvider(body);
+  if ("error" in generation) {
+    return NextResponse.json({ error: generation.error }, { status: generation.status });
+  }
 
   try {
     const result = await generateSourceSummary(
       {
         sourceId: sourceIdRaw.trim(),
         params: paramsParse.params,
+        provider: generation.provider,
       },
       { signal: request.signal },
     );
     return NextResponse.json(result);
   } catch (error) {
+    if (error instanceof LocalModelError) {
+      return NextResponse.json({ error: error.message }, { status: 503 });
+    }
     if (error instanceof SourceNotReadyError) {
       // Step 15 #1: clear 409 so the UI can tell the user to wait for
       // indexing rather than retrying with the same payload.

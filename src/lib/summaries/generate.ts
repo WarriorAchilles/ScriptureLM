@@ -8,7 +8,7 @@
  *   1. Loads the Source(s) and enforces lifecycle rules (e.g. 409 for
  *      not-READY per-source requests).
  *   2. Builds a bounded context via `context.ts`.
- *   3. Calls Claude non-streaming via `callClaudeCompletion` with the
+ *   3. Calls the selected model with the
  *      prompt pair built in `summary-prompt.ts`.
  *   4. Logs a structured summary-turn line and returns the generated text
  *      plus the list of contributing sources for the API response.
@@ -20,10 +20,8 @@
  */
 
 import type { PrismaClient } from "@prisma/client";
-import {
-  callClaudeCompletion,
-  type CallClaudeCompletionDeps,
-} from "@/lib/llm/claude";
+import { callLlmCompletion } from "@/lib/llm/provider";
+import type { LlmProvider } from "@/lib/llm/types";
 import {
   buildLibraryContext,
   buildSourceContext,
@@ -84,16 +82,15 @@ export class NoContributingSourcesError extends Error {
   }
 }
 
-/** Default Claude `max_tokens` budget per summary length. */
+/** Output token budget per summary length. */
 const MAX_OUTPUT_TOKENS_BY_LENGTH = {
   short: 512,
   long: 2048,
 } as const;
 
-export type GenerateSourceSummaryDeps = Readonly<{
+type GenerateSummaryDeps = Readonly<{
   prismaClient?: PrismaClient;
-  callClaudeCompletionFn?: typeof callClaudeCompletion;
-  anthropicClient?: CallClaudeCompletionDeps["client"];
+  callLlmCompletionFn?: typeof callLlmCompletion;
   signal?: AbortSignal;
 }>;
 
@@ -101,8 +98,9 @@ export async function generateSourceSummary(
   request: {
     sourceId: string;
     params: SummaryParams;
+    provider?: LlmProvider;
   },
-  deps: GenerateSourceSummaryDeps = {},
+  deps: GenerateSummaryDeps = {},
 ): Promise<SummaryResult> {
   const prismaDeps = deps.prismaClient ? { prismaClient: deps.prismaClient } : {};
   const source = await loadSummarySource(request.sourceId, prismaDeps);
@@ -121,10 +119,11 @@ export async function generateSourceSummary(
     params: request.params,
   });
 
-  const completion = await invokeClaude({
+  const completion = await completeSummary({
     system,
     userContent,
     length: request.params.length,
+    provider: request.provider,
     deps,
   });
 
@@ -144,20 +143,14 @@ export async function generateSourceSummary(
   };
 }
 
-export type GenerateLibrarySummaryDeps = Readonly<{
-  prismaClient?: PrismaClient;
-  callClaudeCompletionFn?: typeof callClaudeCompletion;
-  anthropicClient?: CallClaudeCompletionDeps["client"];
-  signal?: AbortSignal;
-}>;
-
 export async function generateLibrarySummary(
   request: {
     /** Already-validated candidate sources (READY, non-soft-deleted). */
     candidateSources: readonly SummarySourceRecord[];
     params: SummaryParams;
+    provider?: LlmProvider;
   },
-  deps: GenerateLibrarySummaryDeps = {},
+  deps: GenerateSummaryDeps = {},
 ): Promise<SummaryResult> {
   if (request.candidateSources.length === 0) {
     throw new NoContributingSourcesError();
@@ -177,10 +170,11 @@ export async function generateLibrarySummary(
     params: request.params,
   });
 
-  const completion = await invokeClaude({
+  const completion = await completeSummary({
     system,
     userContent,
     length: request.params.length,
+    provider: request.provider,
     deps,
   });
 
@@ -208,27 +202,21 @@ export async function generateLibrarySummary(
   };
 }
 
-/**
- * Thin wrapper around `callClaudeCompletion` that applies the length-aware
- * `max_tokens` budget and threads the abort signal / injectable client. Kept
- * private because both orchestrators call it in the same shape.
- */
-async function invokeClaude(params: {
+function completeSummary(params: {
   system: string;
   userContent: string;
   length: SummaryParams["length"];
-  deps: GenerateSourceSummaryDeps & GenerateLibrarySummaryDeps;
+  provider?: LlmProvider;
+  deps: GenerateSummaryDeps;
 }) {
-  const callClaude = params.deps.callClaudeCompletionFn ?? callClaudeCompletion;
-  return callClaude(
-    {
-      system: params.system,
-      messages: [{ role: "user", content: params.userContent }],
-      maxTokens: MAX_OUTPUT_TOKENS_BY_LENGTH[params.length],
-      signal: params.deps.signal,
-    },
-    params.deps.anthropicClient ? { client: params.deps.anthropicClient } : {},
-  );
+  const complete = params.deps.callLlmCompletionFn ?? callLlmCompletion;
+  return complete({
+    system: params.system,
+    messages: [{ role: "user", content: params.userContent }],
+    maxTokens: MAX_OUTPUT_TOKENS_BY_LENGTH[params.length],
+    provider: params.provider,
+    signal: params.deps.signal,
+  });
 }
 
 function logSummaryTurn(params: {

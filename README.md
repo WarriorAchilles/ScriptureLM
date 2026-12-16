@@ -26,6 +26,25 @@ The UI and API are a **Next.js** (App Router) app in this repo (see Step 01 in [
 
 **pgvector:** after migrations, `SELECT extname FROM pg_extension WHERE extname = 'vector'` should return a row on the compose database.
 
+## Model providers
+
+Chat and both summary modes default to local generation through [Ollama](https://ollama.com/download). Start Ollama and install the default model once.
+
+```powershell
+ollama pull qwen3:4b-instruct
+```
+
+ScriptureLM connects to `http://127.0.0.1:11434` from the Next.js server. To use another installed model or an Ollama instance reachable from that server, set `OLLAMA_MODEL` or `OLLAMA_BASE_URL` in `.env`. The default context window is 16,384 tokens. Set `OLLAMA_CONTEXT_TOKENS` to suit the model and available memory.
+
+To enable Claude, add the following to `.env` and restart ScriptureLM. Use the **Model provider** selector in Chat or Summaries to switch between Ollama and Claude. Each page opens with Ollama selected, and a failed local request stays local.
+
+```dotenv
+ANTHROPIC_API_ENABLED="1"
+ANTHROPIC_API_KEY="your-key"
+```
+
+Chat still uses AWS Bedrock to embed the retrieval query, and source indexing still uses Bedrock for embeddings. Selecting Claude sends the generation prompt and its source excerpts to Anthropic.
+
 ## Local development — database
 
 This project assumes **two layers** for Postgres during development:

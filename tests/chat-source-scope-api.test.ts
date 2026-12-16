@@ -31,17 +31,17 @@ vi.mock("@/lib/retrieval", async () => {
   };
 });
 
-// Stub Claude so retrieval-returns-chunks paths never make a network call.
+// Stub the local model so retrieval-returns-chunks paths never make a network call.
 // The generator yields a single delta and returns an empty-usage result so
-// `runRagTurn` persists an assistant message without hitting Anthropic.
-vi.mock("@/lib/llm/claude", async () => {
+// `runRagTurn` persists an assistant message without hitting Ollama.
+vi.mock("@/lib/llm/ollama", async () => {
   const actual =
-    await vi.importActual<typeof import("@/lib/llm/claude")>(
-      "@/lib/llm/claude",
+    await vi.importActual<typeof import("@/lib/llm/ollama")>(
+      "@/lib/llm/ollama",
     );
   return {
     ...actual,
-    streamClaudeRagResponse: vi.fn(async function* () {
+    streamOllamaResponse: vi.fn(async function* () {
       yield "stubbed";
       return {
         text: "stubbed",

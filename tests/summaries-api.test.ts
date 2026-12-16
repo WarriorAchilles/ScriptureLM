@@ -3,14 +3,14 @@
  *
  * Pattern mirrors the Step 14 chat-scope test:
  *  - Real Postgres for persistence (Source + Chunk rows seeded per test).
- *  - Claude mocked via `vi.mock("@/lib/llm/claude")` so prompts are asserted
+ *  - Ollama mocked via `vi.mock("@/lib/llm/ollama")` so prompts are asserted
  *    without any network I/O and `ANTHROPIC_API_KEY` is not required.
  *
  * Covers the Step 15 Definition-of-Done:
  *   1. `not ready` source → 409 on /api/summaries/source.
  *   2. Library call with two source ids includes both source titles in the
- *      prompt handed to Claude.
- *   3. Changing `length` measurably changes the Claude invocation (different
+ *      prompt handed to the local model.
+ *   3. Changing `length` changes the local model invocation (different
  *      `maxTokens` budget), so the user can see shorter vs longer output.
  */
 import "dotenv/config";
@@ -30,21 +30,21 @@ vi.mock("@/auth", () => ({
   auth: vi.fn(),
 }));
 
-vi.mock("@/lib/llm/claude", async () => {
+vi.mock("@/lib/llm/ollama", async () => {
   const actual =
-    await vi.importActual<typeof import("@/lib/llm/claude")>(
-      "@/lib/llm/claude",
+    await vi.importActual<typeof import("@/lib/llm/ollama")>(
+      "@/lib/llm/ollama",
     );
   return {
     ...actual,
-    callClaudeCompletion: vi.fn(),
+    callOllamaCompletion: vi.fn(),
   };
 });
 
 import { auth } from "@/auth";
 import { POST as postSourceSummary } from "@/app/api/summaries/source/route";
 import { POST as postLibrarySummary } from "@/app/api/summaries/library/route";
-import { callClaudeCompletion } from "@/lib/llm/claude";
+import { callOllamaCompletion } from "@/lib/llm/ollama";
 import { ATTRIBUTION_PREFIX } from "@/lib/summaries/summary-prompt";
 
 const prisma = new PrismaClient();
@@ -113,8 +113,8 @@ async function seedReadySource(params: {
   return { sourceId: source.id, title: params.title };
 }
 
-/** Stub Claude result with a predictable word count for length assertions. */
-function buildClaudeResult(text: string) {
+/** Stub the local model result with a predictable word count for length assertions. */
+function buildLocalResult(text: string) {
   return {
     text,
     usage: { inputTokens: 100, outputTokens: text.split(/\s+/).length },
@@ -124,7 +124,7 @@ function buildClaudeResult(text: string) {
 
 beforeEach(() => {
   vi.mocked(auth).mockReset();
-  vi.mocked(callClaudeCompletion).mockReset();
+  vi.mocked(callOllamaCompletion).mockReset();
 });
 
 afterEach(async () => {
@@ -180,8 +180,8 @@ describe("POST /api/summaries/source (Step 15)", () => {
     expect(body.status).toBe("PROCESSING");
     expect(body.error).toMatch(/not ready/i);
 
-    // Critical: Claude must NOT have been invoked when we refuse up front.
-    expect(vi.mocked(callClaudeCompletion)).not.toHaveBeenCalled();
+    // Critical: the local model must NOT have been invoked when we refuse up front.
+    expect(vi.mocked(callOllamaCompletion)).not.toHaveBeenCalled();
   });
 
   it("returns 404 when the source does not exist", async () => {
@@ -196,7 +196,7 @@ describe("POST /api/summaries/source (Step 15)", () => {
       }),
     );
     expect(response.status).toBe(404);
-    expect(vi.mocked(callClaudeCompletion)).not.toHaveBeenCalled();
+    expect(vi.mocked(callOllamaCompletion)).not.toHaveBeenCalled();
   });
 
   it("generates a per-source summary that names the source in the prompt and response", async () => {
@@ -213,7 +213,7 @@ describe("POST /api/summaries/source (Step 15)", () => {
     });
 
     const stubbedText = `A short overview of Genesis.\n\n${ATTRIBUTION_PREFIX} Genesis`;
-    vi.mocked(callClaudeCompletion).mockResolvedValue(buildClaudeResult(stubbedText));
+    vi.mocked(callOllamaCompletion).mockResolvedValue(buildLocalResult(stubbedText));
 
     const response = await postSourceSummary(
       buildPostRequest("/api/summaries/source", {
@@ -231,13 +231,13 @@ describe("POST /api/summaries/source (Step 15)", () => {
     expect(body.sources).toEqual([{ id: seeded.sourceId, title: "Genesis" }]);
     expect(body.content).toBe(stubbedText);
 
-    // Prompt assertions: chunk text AND the source title must reach Claude.
-    expect(callClaudeCompletion).toHaveBeenCalledTimes(1);
-    const [claudeParams] = vi.mocked(callClaudeCompletion).mock.calls[0]!;
-    expect(claudeParams.system).toContain(ATTRIBUTION_PREFIX);
-    expect(claudeParams.system).toContain("Genesis");
-    expect(claudeParams.system).toContain("the act of creation");
-    const userMessage = claudeParams.messages[0]!;
+    // Prompt assertions: chunk text AND the source title must reach the local model.
+    expect(callOllamaCompletion).toHaveBeenCalledTimes(1);
+    const [localParams] = vi.mocked(callOllamaCompletion).mock.calls[0]!;
+    expect(localParams.system).toContain(ATTRIBUTION_PREFIX);
+    expect(localParams.system).toContain("Genesis");
+    expect(localParams.system).toContain("the act of creation");
+    const userMessage = localParams.messages[0]!;
     expect(userMessage.role).toBe("user");
     expect(userMessage.content).toContain("Genesis");
     expect(userMessage.content).toContain(
@@ -264,7 +264,7 @@ describe("POST /api/summaries/library (Step 15)", () => {
 
     const stubbedText =
       `A brief covering the two sources. ${ATTRIBUTION_PREFIX} Genesis, 63-0728`;
-    vi.mocked(callClaudeCompletion).mockResolvedValue(buildClaudeResult(stubbedText));
+    vi.mocked(callOllamaCompletion).mockResolvedValue(buildLocalResult(stubbedText));
 
     const response = await postLibrarySummary(
       buildPostRequest("/api/summaries/library", {
@@ -287,11 +287,11 @@ describe("POST /api/summaries/library (Step 15)", () => {
     // Both titles must appear in the SYSTEM prompt (so the model is instructed
     // to attribute to each) AND in the user message (so it has the source text
     // to ground the claims in).
-    expect(callClaudeCompletion).toHaveBeenCalledTimes(1);
-    const [claudeParams] = vi.mocked(callClaudeCompletion).mock.calls[0]!;
-    expect(claudeParams.system).toContain("Genesis");
-    expect(claudeParams.system).toContain("63-0728");
-    const userContent = claudeParams.messages[0]!.content as string;
+    expect(callOllamaCompletion).toHaveBeenCalledTimes(1);
+    const [localParams] = vi.mocked(callOllamaCompletion).mock.calls[0]!;
+    expect(localParams.system).toContain("Genesis");
+    expect(localParams.system).toContain("63-0728");
+    const userContent = localParams.messages[0]!.content as string;
     expect(userContent).toContain("Genesis");
     expect(userContent).toContain("63-0728");
     expect(userContent).toContain(
@@ -327,7 +327,7 @@ describe("POST /api/summaries/library (Step 15)", () => {
       }),
     );
     expect(response.status).toBe(409);
-    expect(vi.mocked(callClaudeCompletion)).not.toHaveBeenCalled();
+    expect(vi.mocked(callOllamaCompletion)).not.toHaveBeenCalled();
   });
 
   it("passes a larger maxTokens budget for `long` than for `short`", async () => {
@@ -347,17 +347,17 @@ describe("POST /api/summaries/library (Step 15)", () => {
       ],
     });
 
-    // Stub Claude to echo back a word count proportional to maxTokens so we
+    // Stub the local model to echo back a word count proportional to maxTokens so we
     // get end-to-end evidence the knob affected the response size the UI
     // would render.
-    vi.mocked(callClaudeCompletion).mockImplementation(async (params) => {
+    vi.mocked(callOllamaCompletion).mockImplementation(async (params) => {
       const wordsPerToken = 0.5;
       const requestedTokens = params.maxTokens ?? 0;
       const text = Array.from(
         { length: Math.floor(requestedTokens * wordsPerToken) },
         (_, index) => `word${index}`,
       ).join(" ");
-      return buildClaudeResult(text);
+      return buildLocalResult(text);
     });
 
     const shortResponse = await postLibrarySummary(
@@ -380,7 +380,7 @@ describe("POST /api/summaries/library (Step 15)", () => {
     expect(longResponse.status).toBe(200);
     const longBody = (await longResponse.json()) as { content: string };
 
-    const calls = vi.mocked(callClaudeCompletion).mock.calls;
+    const calls = vi.mocked(callOllamaCompletion).mock.calls;
     expect(calls.length).toBe(2);
     const shortMaxTokens = calls[0]![0].maxTokens ?? 0;
     const longMaxTokens = calls[1]![0].maxTokens ?? 0;
@@ -405,6 +405,6 @@ describe("POST /api/summaries/library (Step 15)", () => {
       }),
     );
     expect(response.status).toBe(400);
-    expect(vi.mocked(callClaudeCompletion)).not.toHaveBeenCalled();
+    expect(vi.mocked(callOllamaCompletion)).not.toHaveBeenCalled();
   });
 });

@@ -2,6 +2,8 @@
 
 import { useCallback, useMemo, useState } from "react";
 import type { FormEvent } from "react";
+import { LlmProviderSelect } from "@/components/llm-provider-select";
+import type { LlmProvider } from "@/lib/llm/types";
 import type { CatalogSourceSummary } from "@/lib/sources/list-catalog";
 import type {
   SummaryAudience,
@@ -41,8 +43,10 @@ const INITIAL_STATE: GenerateState = {
  */
 export function SummariesSurface({
   catalog,
+  claudeAvailable,
 }: {
   catalog: readonly CatalogSourceSummary[];
+  claudeAvailable: boolean;
 }) {
   const readySources = useMemo(
     () => catalog.filter((source) => source.status === "READY"),
@@ -50,6 +54,7 @@ export function SummariesSurface({
   );
 
   const [mode, setMode] = useState<SummaryMode>("source");
+  const [provider, setProvider] = useState<LlmProvider>("local");
   const [length, setLength] = useState<SummaryLength>("short");
   const [audience, setAudience] = useState<SummaryAudience>("plain");
   const [focus, setFocus] = useState<string>("");
@@ -141,7 +146,7 @@ export function SummariesSurface({
       const response = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, provider: claudeAvailable ? provider : "local" }),
       });
       if (!response.ok) {
         const errorBody = (await response.json().catch(() => ({}))) as {
@@ -168,6 +173,8 @@ export function SummariesSurface({
     length,
     libraryScope,
     mode,
+    claudeAvailable,
+    provider,
     selectedSourceId,
   ]);
 
@@ -207,6 +214,12 @@ export function SummariesSurface({
       </div>
 
       <form className={styles.form} onSubmit={handleFormSubmit}>
+        <LlmProviderSelect
+          provider={provider}
+          claudeAvailable={claudeAvailable}
+          disabled={isLoading}
+          onChange={setProvider}
+        />
         {mode === "source" ? (
           <PerSourcePicker
             sources={readySources}

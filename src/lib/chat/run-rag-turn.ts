@@ -11,9 +11,9 @@
  *   1. Persists the **user** message (lazily creating notebook + thread).
  *   2. Calls `retrieveContext` with the active scope.
  *   3. If retrieval is empty → emits the fixed refusal text and persists it as
- *      the assistant message **without** calling Claude (no fabricated
+ *      the assistant message **without** calling the model (no fabricated
  *      citations possible — required by Step 13 instruction #7).
- *   4. Otherwise streams Claude with the labeled context and persists the
+ *   4. Otherwise streams the selected model with the labeled context and persists the
  *      accumulated assistant text + `retrieval_debug` (§5.3, §7).
  *   5. Logs a single structured line with token counts for §9 prep.
  */
@@ -38,11 +38,8 @@ import {
   expandScopeForRetrieval,
   type ChatSourceScope,
 } from "@/lib/chat/source-scope";
-import {
-  streamClaudeRagResponse,
-  type AnthropicClient,
-  type ClaudeStreamResult,
-} from "@/lib/llm/claude";
+import { streamLlmResponse } from "@/lib/llm/provider";
+import type { LlmProvider, LlmResult } from "@/lib/llm/types";
 import { buildCitationsFromLabeledChunks } from "@/lib/chat/citations";
 import {
   DEFAULT_CHAT_DEVELOPER_SETTINGS,
@@ -54,6 +51,7 @@ export type RunRagTurnParams = Readonly<{
   userMessageContent: string;
   /** Preset-form scope from the UI. Defaults to `{ mode: "all" }`. */
   sourceScope?: ChatSourceScope;
+  provider?: LlmProvider;
   /**
    * Claude model id (from `responseLength` tier on the API). When omitted,
    * `streamClaudeRagResponse` uses `ANTHROPIC_MODEL` / its default.
@@ -61,15 +59,14 @@ export type RunRagTurnParams = Readonly<{
   claudeModel?: string;
   /** Validated per-request retrieval and generation tuning values. */
   developerSettings?: ChatDeveloperSettings;
-  /** AbortSignal forwarded to Claude when the client disconnects. */
+  /** AbortSignal forwarded to the model when the client disconnects. */
   signal?: AbortSignal;
 }>;
 
 export type RunRagTurnDeps = Readonly<{
   /** Inject for tests; defaults to the real implementations. */
   retrieveContextFn?: typeof retrieveContext;
-  streamClaudeRagResponseFn?: typeof streamClaudeRagResponse;
-  anthropicClient?: AnthropicClient;
+  streamLlmResponseFn?: typeof streamLlmResponse;
   /** Number of nearest chunks to retrieve. Defaults to 8. */
   retrievalLimit?: number;
 }>;
@@ -112,7 +109,7 @@ export class EmptyMessageError extends Error {
 
 /**
  * Runs the full RAG turn. Yields events in the order: `user_message` → zero or
- * more `delta` → `done`. Throws on retrieval/Claude/persistence errors so the
+ * more `delta` → `done`. Throws on retrieval, generation, or persistence errors so the
  * route can surface a typed SSE `error` event before closing the stream.
  */
 export async function* runRagTurn(
@@ -125,7 +122,7 @@ export async function* runRagTurn(
   }
 
   const retrieve = deps.retrieveContextFn ?? retrieveContext;
-  const streamClaude = deps.streamClaudeRagResponseFn ?? streamClaudeRagResponse;
+  const streamResponse = deps.streamLlmResponseFn ?? streamLlmResponse;
   const developerSettings =
     params.developerSettings ?? DEFAULT_CHAT_DEVELOPER_SETTINGS;
   const retrievalLimit =
@@ -135,7 +132,7 @@ export async function* runRagTurn(
 
   // 1. Persist the user message + lazily create notebook/thread atomically.
   //    Mirrors Step 11 semantics so the chat history stays consistent even if
-  //    Claude later errors out mid-stream.
+  //    generation later errors out mid-stream.
   const { threadId, userMessage } = await persistUserMessage(
     params.userId,
     trimmed,
@@ -183,7 +180,7 @@ export async function* runRagTurn(
     scriptureRatio: developerSettings.scriptureRatio,
   });
 
-  // 4a. No retrieval → emit fixed refusal verbatim. Skipping Claude entirely
+  // 4a. No retrieval → emit fixed refusal verbatim. Skipping generation
   //     means we cannot accidentally hallucinate citations (Step 13 #7 test).
   if (retrievedChunks.length === 0) {
     yield { type: "delta", text: REFUSAL_TEXT };
@@ -213,39 +210,32 @@ export async function* runRagTurn(
     return;
   }
 
-  // 4b. Build prompts and stream Claude.
+  // 4b. Build prompts and stream the model response.
   const labeled = labelChunks(retrievedChunks);
   const systemPrompt = buildSystemPrompt(labeled, {
     targetWordCount: developerSettings.targetWordCount,
   });
-  const claudeMessages = messagesForModel.map((turn) => ({
-    role: turn.role,
-    content: turn.content,
-  }));
+  const stream = streamResponse({
+    system: systemPrompt,
+    messages: messagesForModel,
+    provider: params.provider,
+    claudeModel: params.claudeModel,
+    maxTokens: developerSettings.maxOutputTokens,
+    temperature: developerSettings.temperature,
+    signal: params.signal,
+  });
 
-  const stream = streamClaude(
-    {
-      system: systemPrompt,
-      messages: claudeMessages,
-      ...(params.claudeModel ? { model: params.claudeModel } : {}),
-      maxTokens: developerSettings.maxOutputTokens,
-      temperature: developerSettings.temperature,
-      signal: params.signal,
-    },
-    deps.anthropicClient ? { client: deps.anthropicClient } : {},
-  );
-
-  let claudeResult: ClaudeStreamResult | undefined;
+  let result: LlmResult;
   while (true) {
     const next = await stream.next();
     if (next.done) {
-      claudeResult = next.value;
+      result = next.value;
       break;
     }
     yield { type: "delta", text: next.value };
   }
 
-  const finalText = claudeResult?.text ?? "";
+  const finalText = result.text;
   // Defensive: if the model produced an empty response (rare; usually means a
   // policy refusal mapped to an empty content array), substitute the canonical
   // refusal so the UI never renders an empty assistant bubble.
@@ -265,7 +255,7 @@ export async function* runRagTurn(
     userId: params.userId,
     threadId,
     retrievedChunks: labeled,
-    usage: claudeResult?.usage ?? null,
+    usage: result.usage,
     refusal: !finalText.trim(),
   });
   const citations = buildCitationsFromLabeledChunks(labeled);

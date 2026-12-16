@@ -44,7 +44,13 @@ import { POST } from "@/app/api/chat/messages/route";
 import { retrieveContext, type RetrievedChunk } from "@/lib/retrieval";
 import { streamClaudeRagResponse } from "@/lib/llm/claude";
 import { REFUSAL_SUBSTRING } from "@/lib/chat/rag-prompt";
-import { getServerEnv } from "@/lib/config";
+import { getServerEnv, resetServerEnvCacheForTests } from "@/lib/config";
+import { streamOllamaResponse } from "@/lib/llm/ollama";
+
+vi.mock("@/lib/llm/ollama", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/llm/ollama")>(),
+  streamOllamaResponse: vi.fn(),
+}));
 
 const prisma = new PrismaClient();
 const createdUserIds: string[] = [];
@@ -54,6 +60,8 @@ afterAll(async () => {
 });
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
+  resetServerEnvCacheForTests();
   if (createdUserIds.length > 0) {
     await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
     createdUserIds.length = 0;
@@ -64,7 +72,14 @@ beforeEach(() => {
   vi.mocked(auth).mockReset();
   vi.mocked(retrieveContext).mockReset();
   vi.mocked(streamClaudeRagResponse).mockReset();
+  vi.mocked(streamOllamaResponse).mockReset();
 });
+
+function enableClaude() {
+  vi.stubEnv("ANTHROPIC_API_ENABLED", "1");
+  vi.stubEnv("ANTHROPIC_API_KEY", "test-key");
+  resetServerEnvCacheForTests();
+}
 
 async function createTestUser(prefix: string) {
   const email = `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@rag-test.local`;
@@ -174,7 +189,7 @@ function buildClaudeStubStream(deltas: string[]) {
 }
 
 describe("RAG chat streaming", () => {
-  it("includes retrieved chunk text and labels in the system prompt sent to Claude", async () => {
+  it("streams and persists a grounded local reply by default", async () => {
     const user = await createTestUser("with-context");
     mockSession(user.id, user.email);
 
@@ -196,9 +211,9 @@ describe("RAG chat streaming", () => {
     });
     vi.mocked(retrieveContext).mockResolvedValue([scriptureChunk, sermonChunk]);
 
-    const claudeDeltas = ["In the beginning ", "[C1] ", "the Word was God [C2]."];
-    vi.mocked(streamClaudeRagResponse).mockImplementation(
-      buildClaudeStubStream(claudeDeltas),
+    const deltas = ["In the beginning ", "[C1] ", "the Word was God [C2]."];
+    vi.mocked(streamOllamaResponse).mockImplementation(
+      buildClaudeStubStream(deltas),
     );
 
     const response = await POST(
@@ -210,7 +225,7 @@ describe("RAG chat streaming", () => {
     const deltaTexts = frames
       .filter((frame) => frame.event === "delta")
       .map((frame) => (frame.data as { text: string }).text);
-    expect(deltaTexts).toEqual(claudeDeltas);
+    expect(deltaTexts).toEqual(deltas);
 
     const doneFrame = frames.find((frame) => frame.event === "done");
     expect(doneFrame).toBeDefined();
@@ -229,15 +244,15 @@ describe("RAG chat streaming", () => {
       scriptureChunk.chunkId,
       sermonChunk.chunkId,
     ]);
-    expect(doneData.message.content).toBe(claudeDeltas.join(""));
+    expect(doneData.message.content).toBe(deltas.join(""));
     expect(doneData.message.citations?.C1?.snippet).toBe(scriptureChunk.content.trim());
     expect(doneData.message.citations?.C2?.snippet).toBe(sermonChunk.content.trim());
     expect(doneData.message.citations?.C1?.heading).toContain("Genesis");
     expect(doneData.message.citations?.C2?.heading).toContain("63-0728");
 
-    // The prompt fed to Claude must include both chunk bodies and stable labels.
-    expect(streamClaudeRagResponse).toHaveBeenCalledTimes(1);
-    const [{ system, messages }] = vi.mocked(streamClaudeRagResponse).mock.calls[0];
+    expect(streamClaudeRagResponse).not.toHaveBeenCalled();
+    expect(streamOllamaResponse).toHaveBeenCalledTimes(1);
+    const [{ system, messages }] = vi.mocked(streamOllamaResponse).mock.calls[0];
     expect(system).toContain("[C1]");
     expect(system).toContain("[C2]");
     expect(system).toContain(scriptureChunk.content);
@@ -255,7 +270,7 @@ describe("RAG chat streaming", () => {
       select: { content: true, role: true, retrievalDebug: true },
     });
     expect(persistedAssistant?.role).toBe("assistant");
-    expect(persistedAssistant?.content).toBe(claudeDeltas.join(""));
+    expect(persistedAssistant?.content).toBe(deltas.join(""));
     // `retrieval_debug` should record the chunk ids for later admin inspection
     // (master spec §7); it must not leak chunk content into the Message row.
     const debug = persistedAssistant?.retrievalDebug as {
@@ -267,6 +282,7 @@ describe("RAG chat streaming", () => {
   });
 
   it("maps responseLength to the corresponding Claude model id", async () => {
+    enableClaude();
     const user = await createTestUser("model-tier");
     mockSession(user.id, user.email);
     vi.mocked(retrieveContext).mockResolvedValue([buildScriptureChunk()]);
@@ -275,7 +291,7 @@ describe("RAG chat streaming", () => {
     );
 
     const response = await POST(
-      buildPostRequest({ message: "Question?", responseLength: "long" }),
+      buildPostRequest({ message: "Question?", responseLength: "long", provider: "claude" }),
     );
     expect(response.status).toBe(200);
     await readSseFrames(response);
@@ -284,11 +300,11 @@ describe("RAG chat streaming", () => {
       expect.objectContaining({
         model: getServerEnv().anthropicModelOpus,
       }),
-      expect.anything(),
     );
   });
 
   it("applies developer retrieval and generation settings", async () => {
+    enableClaude();
     const user = await createTestUser("developer-settings");
     mockSession(user.id, user.email);
     vi.mocked(retrieveContext).mockResolvedValue([buildScriptureChunk()]);
@@ -299,6 +315,7 @@ describe("RAG chat streaming", () => {
     const response = await POST(
       buildPostRequest({
         message: "Configured question?",
+        provider: "claude",
         developerSettings: {
           retrievalLimit: 21,
           maxChunksPerSource: 2,
@@ -335,7 +352,6 @@ describe("RAG chat streaming", () => {
         temperature: 0.4,
         system: expect.stringContaining("approximately 650 words"),
       }),
-      expect.anything(),
     );
   });
 
@@ -355,6 +371,7 @@ describe("RAG chat streaming", () => {
     // refusal substring and we must NOT have called Claude (so there is no way
     // for the model to fabricate a citation).
     expect(streamClaudeRagResponse).not.toHaveBeenCalled();
+    expect(streamOllamaResponse).not.toHaveBeenCalled();
 
     const doneFrame = frames.find((frame) => frame.event === "done");
     const doneData = doneFrame!.data as {

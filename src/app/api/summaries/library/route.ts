@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/auth";
+import { parseLlmProvider } from "@/lib/llm/provider";
+import { LocalModelError } from "@/lib/llm/ollama";
 import {
   parseChatSourceScope,
   validateChatSourceScope,
@@ -62,6 +64,10 @@ export async function POST(request: Request): Promise<Response> {
   if (!paramsParse.ok) {
     return NextResponse.json({ error: paramsParse.error }, { status: 400 });
   }
+  const generation = parseLlmProvider(body);
+  if ("error" in generation) {
+    return NextResponse.json({ error: generation.error }, { status: generation.status });
+  }
 
   // Accept the same `{ sourceIds?, corpus? }` shape the chat endpoint does,
   // routed through the shared parser/validator so error messages and
@@ -95,11 +101,15 @@ export async function POST(request: Request): Promise<Response> {
       {
         candidateSources,
         params: paramsParse.params,
+        provider: generation.provider,
       },
       { signal: request.signal },
     );
     return NextResponse.json(result);
   } catch (error) {
+    if (error instanceof LocalModelError) {
+      return NextResponse.json({ error: error.message }, { status: 503 });
+    }
     if (error instanceof NoContributingSourcesError) {
       return NextResponse.json({ error: error.message }, { status: 409 });
     }

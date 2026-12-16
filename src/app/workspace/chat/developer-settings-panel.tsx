@@ -17,7 +17,7 @@ export function DeveloperSettingsPanel({
   disabled,
 }: {
   settings: ChatDeveloperSettings;
-  capabilities: ChatModelCapabilitiesByKey[ChatModelKey];
+  capabilities?: ChatModelCapabilitiesByKey[ChatModelKey];
   onChange: (settings: ChatDeveloperSettings) => void;
   disabled: boolean;
 }) {
@@ -98,21 +98,23 @@ export function DeveloperSettingsPanel({
 
         <fieldset className={styles.developerSettingsGroup} disabled={disabled}>
           <legend>Generation</legend>
-          <label className={styles.developerSettingsField}>
-            <span>model</span>
-            <select
-              value={settings.model}
-              onChange={(event) =>
-                update("model", event.target.value as ChatModelKey)
-              }
-            >
-              {CHAT_MODEL_KEYS.map((key) => (
-                <option key={key} value={key}>
-                  {key}
-                </option>
-              ))}
-            </select>
-          </label>
+          {capabilities && (
+            <label className={styles.developerSettingsField}>
+              <span>Claude model</span>
+              <select
+                value={settings.model}
+                onChange={(event) =>
+                  update("model", event.target.value as ChatModelKey)
+                }
+              >
+                {CHAT_MODEL_KEYS.map((key) => (
+                  <option key={key} value={key}>
+                    {key}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <NumberField
             id="max-output-tokens"
             label="maxOutputTokens"
@@ -122,7 +124,7 @@ export function DeveloperSettingsPanel({
             step={128}
             onChange={(value) => update("maxOutputTokens", value)}
           />
-          {capabilities.supportsTemperature ? (
+          {capabilities?.supportsTemperature !== false ? (
             <NumberField
               id="temperature"
               label="temperature"

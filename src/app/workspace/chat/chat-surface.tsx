@@ -49,6 +49,8 @@ import {
 } from "@/lib/chat/developer-settings";
 import { CitationAnchor } from "./citation-anchor";
 import { DeveloperSettingsPanel } from "./developer-settings-panel";
+import { LlmProviderSelect } from "@/components/llm-provider-select";
+import type { LlmProvider } from "@/lib/llm/types";
 import { ScopePicker } from "./scope-picker";
 import styles from "./chat.module.css";
 
@@ -75,14 +77,17 @@ type ComposerScopeChip =
 export function ChatSurface({
   initialMessages,
   catalog,
+  claudeAvailable,
   modelCapabilities,
 }: {
   initialMessages: ChatMessageSummary[];
   catalog: readonly CatalogSourceSummary[];
-  modelCapabilities: ChatModelCapabilitiesByKey;
+  claudeAvailable: boolean;
+  modelCapabilities: ChatModelCapabilitiesByKey | null;
 }) {
   const [messages, setMessages] = useState<ChatMessageSummary[]>(initialMessages);
   const [draft, setDraft] = useState("");
+  const [provider, setProvider] = useState<LlmProvider>("local");
   const [isSending, setIsSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [clearError, setClearError] = useState<string | null>(null);
@@ -218,6 +223,7 @@ export function ChatSurface({
           message: content,
           sourceScope: scope,
           developerSettings,
+          provider: claudeAvailable ? provider : "local",
         }),
         signal: controller.signal,
       });
@@ -289,7 +295,7 @@ export function ChatSurface({
       setIsSending(false);
       textareaRef.current?.focus();
     }
-  }, [draft, isSending, scope, developerSettings, customScopeInvalid]);
+  }, [draft, isSending, scope, developerSettings, customScopeInvalid, claudeAvailable, provider]);
 
   const handleSubmit = useCallback(
     (event: FormEvent<HTMLFormElement>) => {
@@ -444,9 +450,15 @@ export function ChatSurface({
 
         <div className={styles.mainChat}>
           <div className={styles.chatToolbar}>
+            <LlmProviderSelect
+              provider={provider}
+              claudeAvailable={claudeAvailable}
+              disabled={isSending}
+              onChange={setProvider}
+            />
             <DeveloperSettingsPanel
               settings={developerSettings}
-              capabilities={modelCapabilities[developerSettings.model]}
+              capabilities={provider === "claude" ? modelCapabilities?.[developerSettings.model] : undefined}
               onChange={setDeveloperSettings}
               disabled={isSending}
             />
