@@ -223,8 +223,9 @@ it("streams only the requested verses before the model reply and restores the ci
     expect(frames.map(({ event }) => event)).toEqual(["user_message", "delta", "delta", "done"]);
     expect(frames[1].data).toEqual({
       text: "**John 3:16-17 (KJV)** [C1]\n>\n> 16 " + verse16 + "\n> 17 " + verse17,
+      phase: "context",
     });
-    expect(frames[2].data).toMatchObject({ text: expect.stringContaining("These verses describe") });
+    expect(frames[2].data).toEqual({ text: expect.stringContaining("These verses describe") });
     expect(retrieveContext).not.toHaveBeenCalled();
     const system = vi.mocked(streamOllamaResponse).mock.calls[0][0].system;
     expect(system).toContain(verse16);

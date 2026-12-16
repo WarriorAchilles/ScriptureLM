@@ -41,7 +41,7 @@ export const runtime = "nodejs";
  *
  * Event protocol (one `data:` JSON object per event):
  *   - `event: user_message` — the persisted user `Message` + thread id.
- *   - `event: delta`       — `{ "text": "..." }` token chunks.
+ *   - `event: delta`       — `{ "text": "..." }` chunks, with `phase: "context"` for source text sent before the reply.
  *   - `event: done`        — the persisted assistant `Message`.
  *   - `event: error`       — `{ "message": "..." }` if anything fails after
  *                             the user message is persisted.
@@ -269,7 +269,7 @@ function buildSseStream(params: {
               });
               break;
             case "delta":
-              writeEvent("delta", { text: event.text });
+              writeEvent("delta", { text: event.text, phase: event.phase });
               break;
             case "done":
               writeEvent("done", {

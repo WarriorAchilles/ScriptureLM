@@ -88,6 +88,7 @@ export function ChatSurface({
   const [draft, setDraft] = useState("");
   const { mode: workspaceMode, localModel } = useWorkspaceMode();
   const [isSending, setIsSending] = useState(false);
+  const [thinkingMessageId, setThinkingMessageId] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [clearError, setClearError] = useState<string | null>(null);
   const [isClearing, setIsClearing] = useState(false);
@@ -198,6 +199,7 @@ export function ChatSurface({
     };
 
     setIsSending(true);
+    setThinkingMessageId(optimisticAssistantId);
     setSendError(null);
     setDraft("");
     setMessages((previous) => [
@@ -250,7 +252,10 @@ export function ChatSurface({
             ),
           );
         },
-        onDelta: (text) => {
+        onDelta: (text, phase) => {
+          if (phase !== "context" && text.trim()) {
+            setThinkingMessageId(null);
+          }
           setMessages((previous) =>
             previous.map((message) =>
               message.id === optimisticAssistantId
@@ -260,6 +265,7 @@ export function ChatSurface({
           );
         },
         onDone: (persistedAssistantMessage) => {
+          setThinkingMessageId(null);
           setMessages((previous) =>
             previous.map((message) =>
               message.id === optimisticAssistantId
@@ -292,6 +298,7 @@ export function ChatSurface({
       }
     } finally {
       activeStreamRef.current = null;
+      setThinkingMessageId(null);
       setIsSending(false);
       textareaRef.current?.focus();
     }
@@ -478,7 +485,11 @@ export function ChatSurface({
               <EmptyConversation />
             ) : (
               messages.map((message) => (
-                <MessageBubble key={message.id} message={message} />
+                <MessageBubble
+                  key={message.id}
+                  message={message}
+                  isThinking={message.id === thinkingMessageId}
+                />
               ))
             )}
             <div ref={listEndRef} />
@@ -580,9 +591,11 @@ export function ChatSurface({
   );
 }
 
-function MessageBubble({ message }: { message: ChatMessageSummary }) {
+function MessageBubble({ message, isThinking }: {
+  message: ChatMessageSummary;
+  isThinking: boolean;
+}) {
   const isUser = message.role === "user";
-  const isStreaming = !isUser && message.content.length === 0;
   const failedReply = !isUser && isRepeatedReply(message.content);
   return (
     <article
@@ -596,16 +609,24 @@ function MessageBubble({ message }: { message: ChatMessageSummary }) {
         </time>
       </header>
       <div className={styles.bubbleBody}>
-        {isStreaming ? (
-          <span aria-live="polite">Thinking…</span>
-        ) : failedReply ? (
+        {failedReply ? (
           <p>The model failed to produce an answer. Send the question again to retry.</p>
-        ) : (
+        ) : message.content ? (
           <MessageMarkdown
             content={message.content}
             citations={isUser ? undefined : message.citations}
           />
-        )}
+        ) : null}
+        {isThinking ? (
+          <span className={styles.thinking} role="status">
+            Thinking
+            <span className={styles.thinkingDots} aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </span>
+          </span>
+        ) : null}
       </div>
     </article>
   );
@@ -744,7 +765,7 @@ async function consumeChatStream(
   body: ReadableStream<Uint8Array>,
   handlers: {
     onUserMessage: (message: ChatMessageSummary) => void;
-    onDelta: (text: string) => void;
+    onDelta: (text: string, phase?: "context") => void;
     onDone: (message: ChatMessageSummary) => void;
     onError: (message: string) => void;
   },
@@ -781,7 +802,7 @@ function dispatchSseFrame(
   rawFrame: string,
   handlers: {
     onUserMessage: (message: ChatMessageSummary) => void;
-    onDelta: (text: string) => void;
+    onDelta: (text: string, phase?: "context") => void;
     onDone: (message: ChatMessageSummary) => void;
     onError: (message: string) => void;
   },
@@ -810,9 +831,11 @@ function dispatchSseFrame(
         (payload as { message: ChatMessageSummary }).message,
       );
       break;
-    case "delta":
-      handlers.onDelta((payload as { text: string }).text ?? "");
+    case "delta": {
+      const { text, phase } = payload as { text: string; phase?: "context" };
+      handlers.onDelta(text ?? "", phase);
       break;
+    }
     case "done":
       handlers.onDone((payload as { message: ChatMessageSummary }).message);
       break;

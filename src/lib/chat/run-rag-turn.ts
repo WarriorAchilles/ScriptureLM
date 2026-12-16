@@ -79,7 +79,7 @@ export type RunRagTurnDeps = Readonly<{
 
 export type RagTurnEvent =
   | { type: "user_message"; message: ChatMessageSummary; threadId: string }
-  | { type: "delta"; text: string }
+  | { type: "delta"; text: string; phase?: "context" }
   | {
       type: "done";
       message: ChatMessageSummary;
@@ -187,7 +187,7 @@ export async function* runRagTurn(
   }
   const passagePrefix = quoteBlocks.join("\n\n");
   if (passagePrefix) {
-    yield { type: "delta", text: passagePrefix };
+    yield { type: "delta", text: passagePrefix, phase: "context" };
   }
 
   const retrievalQuery = developerSettings.useHistoryInRetrieval
