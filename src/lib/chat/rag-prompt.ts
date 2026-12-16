@@ -16,6 +16,7 @@
  */
 
 import type { RetrievedChunk } from "@/lib/retrieval";
+import type { ChatCitation } from "@/lib/chat/citations";
 
 /** Exact substring asserted in tests so refusals never look like real answers. */
 export const REFUSAL_SUBSTRING = "No relevant passages were found";
@@ -137,9 +138,9 @@ export type LabeledChunk = Readonly<{
  * the retrieval order (best-first), which matches what the user's UI will eventually
  * display so labels stay meaningful end-to-end.
  */
-export function labelChunks(chunks: readonly RetrievedChunk[]): LabeledChunk[] {
+export function labelChunks(chunks: readonly RetrievedChunk[], labelOffset = 0): LabeledChunk[] {
   return chunks.map((chunk, index) => ({
-    label: `C${index + 1}`,
+    label: `C${labelOffset + index + 1}`,
     chunk,
   }));
 }
@@ -152,13 +153,14 @@ export function labelChunks(chunks: readonly RetrievedChunk[]): LabeledChunk[] {
  */
 export function buildSystemPrompt(
   labeledChunks: readonly LabeledChunk[],
-  options?: { targetWordCount?: number | null },
+  options?: { targetWordCount?: number | null; passageCitations?: readonly ChatCitation[] },
 ): string {
   const basePrompt = "You are ScriptureLM, a research assistant for a curated catalog of Scripture (KJV) " +
   "and sermon transcripts of William Marrion Branham (referred to as Brother Branham or Bro Branham). " +
   "The sermon transcripts are commonly referred to as 'The Message' or 'The Spoken Word'." +
   "You are not a preacher or minister, you are a research assistant.";
-  if (labeledChunks.length === 0) {
+  const exactPassages = options?.passageCitations ?? [];
+  if (labeledChunks.length === 0 && exactPassages.length === 0) {
     return [
       basePrompt,
       "",
@@ -167,9 +169,10 @@ export function buildSystemPrompt(
     ].join("\n");
   }
 
-  const contextBody = labeledChunks
-    .map(({ label, chunk }) => renderContextBlock(label, chunk))
-    .join("\n\n---\n\n");
+  const contextBody = [
+    ...exactPassages.map(({ label, heading, snippet }) => `[${label}] ${heading}\n${snippet}`),
+    ...labeledChunks.map(({ label, chunk }) => renderContextBlock(label, chunk)),
+  ].join("\n\n---\n\n");
 
   const lengthInstruction = options?.targetWordCount
     ? `Aim for approximately ${options.targetWordCount} words.`
@@ -187,6 +190,12 @@ export function buildSystemPrompt(
     "(for example `[C1]`, `[C2]`). When a passage has a scripture or",
     "sermon reference in its heading, mention that reference in prose so",
     "the user can locate it (e.g. \"Genesis 1:1 [C1]\").",
+    "Use individual citation markers, such as [C1] [C2], when citing multiple sources.",
+    "Use transcript citations for claims about what Branham said.",
+    "Describe any gaps in terms of the passages you received rather than the entire catalog.",
+    ...(exactPassages.length
+      ? ["The application already displays the exact requested verses above your response. Start with the explanation and cite those verses by label."]
+      : []),
     ...(lengthInstruction ? ["", lengthInstruction] : []),
     "",
     "Context passages:",

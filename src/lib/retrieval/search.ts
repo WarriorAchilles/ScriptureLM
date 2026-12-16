@@ -1,5 +1,5 @@
 /**
- * Scoped vector search over the global chunk index (Step 12).
+ * Scoped search over the global chunk index (Step 12).
  *
  * Master spec refs: §5.3 (retrieval with corpus balancing), §5.1 (scope by source
  * selection), §6.4 query path, §15 #7 (vector-only in v1), §12 #2 (citations).
@@ -26,6 +26,7 @@ import {
   deriveSourceTitle,
   extractFilenameFromStorageKey,
 } from "@/lib/sources/list-catalog";
+import { transcriptReferencePatterns, type ScriptureReference } from "./scripture-passages";
 
 export type RetrievalCorpus = "scripture" | "sermon" | "other";
 
@@ -50,6 +51,8 @@ export type RetrieveContextParams = Readonly<{
   maximumDistance?: number | null;
   /** Scripture share used only by the unscoped all-corpora retrieval path. */
   scriptureRatio?: number;
+  /** Explicit references from the current turn whose transcript mentions should be prioritized. */
+  scriptureReferences?: readonly ScriptureReference[];
 }>;
 
 export type RetrievedChunk = {
@@ -125,6 +128,7 @@ async function runVectorSearch(
   limit: number,
   scopedSourceIds: readonly string[] | null,
   corpus: RetrievalCorpus | null,
+  referencePattern?: string,
 ): Promise<RetrievedChunk[]> {
   const vector = Prisma.raw(`c.${index.vectorColumn}`);
   const rows = await database.$queryRaw<RawSearchRow[]>(Prisma.sql`
@@ -143,6 +147,7 @@ async function runVectorSearch(
     JOIN sources s ON s.id = c.source_id
     WHERE ${visibleScope(scopedSourceIds, corpus)}
       AND NOT ${missingEmbedding(index)}
+      ${referencePattern ? Prisma.sql`AND c.content ~* ${referencePattern}` : Prisma.empty}
     ORDER BY ${vector} <=> ${vectorLiteral}::vector
     LIMIT ${limit}
   `);
@@ -206,7 +211,6 @@ function logTopSources(
     scoped: context.scoped,
     corpus: context.corpus,
   });
-  // eslint-disable-next-line no-console
   console.debug(line);
 }
 
@@ -259,21 +263,24 @@ export async function retrieveContext(
     signal: params.signal,
   }))[0]!;
   const vectorLiteral = formatVectorLiteral(queryVector);
+  const referencePattern = transcriptReferencePatterns(params.scriptureReferences ?? []).join("|");
+  const matchesPromise = referencePattern && (!params.corpus || params.corpus === "sermon")
+    ? runVectorSearch(database, index, vectorLiteral, MAX_RETRIEVAL_LIMIT, scopedSourceIds, "sermon", referencePattern)
+    : Promise.resolve([]);
+  const referenceLimit = Math.min(5, Math.ceil(limit / 3));
 
   if (hasExplicitScope) {
-    const candidates = await runVectorSearch(
-      database,
-      index,
-      vectorLiteral,
-      MAX_RETRIEVAL_LIMIT,
-      scopedSourceIds,
-      params.corpus ?? null,
-    );
-    const rows = selectDiversifiedCandidates(candidates, {
+    const [candidates, matches] = await Promise.all([
+      runVectorSearch(database, index, vectorLiteral, MAX_RETRIEVAL_LIMIT, scopedSourceIds, params.corpus ?? null),
+      matchesPromise,
+    ]);
+    const preferred = selectReferenceMatches(matches, referenceLimit);
+    const rows = selectDiversifiedCandidates(mergeCandidates(preferred, candidates), {
       limit,
       maxChunksPerSource: params.maxChunksPerSource,
       minimumUniqueSources: params.minimumUniqueSources,
       maximumDistance: params.maximumDistance,
+      preferredChunkIds: new Set(preferred.map(({ chunkId }) => chunkId)),
     });
     logTopSources(rows, {
       scoped: scopedSourceIds !== null,
@@ -287,7 +294,7 @@ export async function retrieveContext(
   const scriptureRatio = clampRatio(params.scriptureRatio ?? 1 / 3);
   const scriptureQuota = Math.round(limit * scriptureRatio);
   const sermonQuota = limit - scriptureQuota;
-  const [scriptureRows, sermonRows] = await Promise.all([
+  const [scriptureRows, sermonRows, matches] = await Promise.all([
     runVectorSearch(
       database,
       index,
@@ -304,7 +311,11 @@ export async function retrieveContext(
       null,
       "sermon",
     ),
+    matchesPromise,
   ]);
+  const preferred = selectReferenceMatches(matches, referenceLimit);
+  const sermonCandidates = mergeCandidates(preferred, sermonRows);
+  const preferredChunkIds = new Set(preferred.map(({ chunkId }) => chunkId));
 
   const requestedUniqueSources = Math.max(
     1,
@@ -327,10 +338,11 @@ export async function retrieveContext(
     limit: scriptureQuota,
     minimumUniqueSources: scriptureUniqueTarget,
   });
-  const selectedSermons = selectDiversifiedCandidates(sermonRows, {
+  const selectedSermons = selectDiversifiedCandidates(sermonCandidates, {
     ...selectionOptions,
     limit: sermonQuota,
     minimumUniqueSources: sermonUniqueTarget,
+    preferredChunkIds,
   });
   const merged: RetrievedChunk[] = [
     ...selectedScripture,
@@ -342,13 +354,14 @@ export async function retrieveContext(
   if (merged.length < limit) {
     topUpSelection(
       merged,
-      [...scriptureRows, ...sermonRows],
+      [...scriptureRows, ...sermonCandidates],
       limit,
       params.maxChunksPerSource,
       params.maximumDistance,
+      preferredChunkIds,
     );
   }
-  merged.sort(byAscendingDistance);
+  merged.sort(byPriority(preferredChunkIds));
   const finalRows = merged.slice(0, limit);
   logTopSources(finalRows, { scoped: false, corpus: null });
   return finalRows;
@@ -359,6 +372,22 @@ function byAscendingDistance(
   right: RetrievedChunk,
 ): number {
   return left.distance - right.distance;
+}
+
+function byPriority(preferred?: ReadonlySet<string>) {
+  return (left: RetrievedChunk, right: RetrievedChunk) =>
+    Number(preferred?.has(right.chunkId) ?? false) -
+    Number(preferred?.has(left.chunkId) ?? false) ||
+    byAscendingDistance(left, right);
+}
+
+function selectReferenceMatches(matches: readonly RetrievedChunk[], limit: number) {
+  return selectDiversifiedCandidates(matches, { limit, maxChunksPerSource: 1 });
+}
+
+function mergeCandidates(preferred: readonly RetrievedChunk[], candidates: readonly RetrievedChunk[]) {
+  const preferredIds = new Set(preferred.map(({ chunkId }) => chunkId));
+  return [...preferred, ...candidates.filter(({ chunkId }) => !preferredIds.has(chunkId))];
 }
 
 function clampLimit(rawLimit: number): number {
@@ -380,6 +409,7 @@ type CandidateSelectionOptions = Readonly<{
   maxChunksPerSource?: number;
   minimumUniqueSources?: number;
   maximumDistance?: number | null;
+  preferredChunkIds?: ReadonlySet<string>;
 }>;
 
 function selectDiversifiedCandidates(
@@ -401,10 +431,11 @@ function selectDiversifiedCandidates(
   const filtered = candidates
     .filter(
       (candidate) =>
+        options.preferredChunkIds?.has(candidate.chunkId) ||
         options.maximumDistance == null ||
         candidate.distance <= options.maximumDistance,
     )
-    .sort(byAscendingDistance);
+    .sort(byPriority(options.preferredChunkIds));
 
   const selected: RetrievedChunk[] = [];
   const selectedChunkIds = new Set<string>();
@@ -439,7 +470,7 @@ function selectDiversifiedCandidates(
     selectedChunkIds.add(candidate.chunkId);
     sourceCounts.set(candidate.sourceId, sourceCount + 1);
   }
-  return selected.sort(byAscendingDistance);
+  return selected.sort(byPriority(options.preferredChunkIds));
 }
 
 function topUpSelection(
@@ -448,6 +479,7 @@ function topUpSelection(
   limit: number,
   rawMaxChunksPerSource: number | undefined,
   maximumDistance: number | null | undefined,
+  preferredChunkIds: ReadonlySet<string>,
 ): void {
   const maxChunksPerSource = Math.max(
     1,
@@ -458,13 +490,13 @@ function topUpSelection(
   for (const chunk of selected) {
     sourceCounts.set(chunk.sourceId, (sourceCounts.get(chunk.sourceId) ?? 0) + 1);
   }
-  for (const candidate of [...candidates].sort(byAscendingDistance)) {
+  for (const candidate of [...candidates].sort(byPriority(preferredChunkIds))) {
     if (selected.length >= limit) {
       break;
     }
     if (
       selectedChunkIds.has(candidate.chunkId) ||
-      (maximumDistance != null && candidate.distance > maximumDistance)
+      (maximumDistance != null && candidate.distance > maximumDistance && !preferredChunkIds.has(candidate.chunkId))
     ) {
       continue;
     }

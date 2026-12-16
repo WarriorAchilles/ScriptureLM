@@ -93,6 +93,12 @@ const TOKEN_ALIASES: Record<string, string> = {
   deut: "Deuteronomy",
   jos: "Joshua",
   jdg: "Judges",
+  "1 sam": "1 Samuel",
+  "2 sam": "2 Samuel",
+  "1 kgs": "1 Kings",
+  "2 kgs": "2 Kings",
+  "1 chr": "1 Chronicles",
+  "2 chr": "2 Chronicles",
   psa: "Psalms",
   ps: "Psalms",
   pro: "Proverbs",
@@ -106,19 +112,42 @@ const TOKEN_ALIASES: Record<string, string> = {
   ezr: "Ezra",
   dan: "Daniel",
   mat: "Matthew",
+  matt: "Matthew",
   mrk: "Mark",
+  mk: "Mark",
   luk: "Luke",
+  lk: "Luke",
   jhn: "John",
+  jn: "John",
   act: "Acts",
   rom: "Romans",
+  "1 cor": "1 Corinthians",
+  "2 cor": "2 Corinthians",
   gal: "Galatians",
   eph: "Ephesians",
   php: "Philippians",
+  phil: "Philippians",
   col: "Colossians",
+  "1 thess": "1 Thessalonians",
+  "2 thess": "2 Thessalonians",
+  "1 tim": "1 Timothy",
+  "2 tim": "2 Timothy",
+  tit: "Titus",
+  phlm: "Philemon",
   heb: "Hebrews",
   jas: "James",
+  "1 pet": "1 Peter",
+  "2 pet": "2 Peter",
+  "1 jn": "1 John",
+  "2 jn": "2 John",
+  "3 jn": "3 John",
   rev: "Revelation",
 };
+
+export function bibleBookNames(): ReadonlyMap<string, string> {
+  seedMaps();
+  return NORMAL_TO_DISPLAY;
+}
 
 const NORMAL_TO_DISPLAY = new Map<string, string>();
 const OLD_TESTAMENT_BOOKS = new Set<string>();
@@ -211,7 +240,7 @@ function inferBookFromStorageKey(storageKey: string | null): string | null {
   seedMaps();
 
   let probe = normalizeBookLabel(stem);
-  probe = probe.replace(/^\d+[-_\s]*/, "");
+  probe = probe.replace(/^\d{2,}[-_\s]*/, "");
   probe = probe.replace(/(\d)([a-z])/g, "$1 $2");
 
   if (NORMAL_TO_DISPLAY.has(probe)) {

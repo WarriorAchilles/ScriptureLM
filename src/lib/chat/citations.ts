@@ -10,9 +10,7 @@ import {
 } from "@/lib/sources/list-catalog";
 
 /**
- * Inline citation payload for the chat UI (hover preview). Chunk text is never
- * persisted on `Message` rows — it is joined at read time or attached from the
- * in-memory retrieval result on the SSE `done` event.
+ * Inline citation payload for the chat UI (hover preview).
  */
 export type ChatCitation = Readonly<{
   label: string;
@@ -87,10 +85,11 @@ export function buildCitationsFromLabeledChunks(
 export function buildCitationsFromOrderedChunkIds(
   chunkIds: readonly string[],
   chunkById: ReadonlyMap<string, RetrievedChunk>,
+  labelOffset = 0,
 ): Record<string, ChatCitation> {
   const out: Record<string, ChatCitation> = {};
   chunkIds.forEach((chunkId, index) => {
-    const label = `C${index + 1}`;
+    const label = `C${labelOffset + index + 1}`;
     const retrieved = chunkById.get(chunkId);
     if (retrieved) {
       out[label] = {

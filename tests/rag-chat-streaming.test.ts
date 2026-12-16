@@ -41,7 +41,8 @@ vi.mock("@/lib/llm/claude", async () => {
 
 import { auth } from "@/auth";
 import type { Session } from "next-auth";
-import { POST } from "@/app/api/chat/messages/route";
+import { GET, POST } from "@/app/api/chat/messages/route";
+import { getObjectBuffer } from "@/lib/storage";
 import { retrieveContext, type RetrievedChunk } from "@/lib/retrieval";
 import { streamClaudeRagResponse } from "@/lib/llm/claude";
 import { REFUSAL_SUBSTRING } from "@/lib/chat/rag-prompt";
@@ -52,6 +53,8 @@ vi.mock("@/lib/llm/ollama", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/llm/ollama")>(),
   streamOllamaResponse: vi.fn(),
 }));
+
+vi.mock("@/lib/storage", () => ({ getObjectBuffer: vi.fn() }));
 
 const prisma = new PrismaClient();
 const createdUserIds: string[] = [];
@@ -190,6 +193,128 @@ function buildClaudeStubStream(deltas: string[]) {
     };
   };
 }
+
+it("streams only the requested verses before the model reply and restores the citation from history", async () => {
+  const user = await createTestUser("exact-scripture");
+  mockSession(user.id, user.email);
+  const source = await prisma.source.create({
+    data: {
+      corpus: "scripture",
+      type: "markdown",
+      storageKey: "test/43_-_John_-_KJV.md",
+      status: "READY",
+    },
+  });
+  const verse16 = "For God so loved the world, that he gave his only begotten Son, that whosoever believeth in him should not perish, but have everlasting life.";
+  const verse17 = "For God sent not his Son into the world to condemn the world; but that the world through him might be saved.";
+  vi.mocked(getObjectBuffer).mockResolvedValueOnce(Buffer.from(
+    ["## John Chapter 3", "15 Earlier verse.", "16 " + verse16, "17 " + verse17, "18 Later verse."].join("\n\n"),
+  ));
+  vi.mocked(streamOllamaResponse).mockImplementation(
+    buildClaudeStubStream(["These verses describe God's purpose in sending his Son. [C1]"]),
+  );
+
+  try {
+    const response = await POST(buildPostRequest({
+      content: "What does John 3:16-17 say?",
+      sourceScope: { mode: "custom", selectedSourceIds: [source.id] },
+    }));
+    const frames = await readSseFrames(response);
+    expect(frames.map(({ event }) => event)).toEqual(["user_message", "delta", "delta", "done"]);
+    expect(frames[1].data).toEqual({
+      text: "**John 3:16-17 (KJV)** [C1]\n>\n> 16 " + verse16 + "\n> 17 " + verse17,
+    });
+    expect(frames[2].data).toMatchObject({ text: expect.stringContaining("These verses describe") });
+    expect(retrieveContext).not.toHaveBeenCalled();
+    const system = vi.mocked(streamOllamaResponse).mock.calls[0][0].system;
+    expect(system).toContain(verse16);
+    expect(system).toContain(verse17);
+    expect(system).not.toContain("Earlier verse");
+    expect(system).not.toContain("Later verse");
+
+    const history = await (await GET()).json();
+    expect(history.messages[1]).toEqual(
+      expect.objectContaining({
+        content: expect.stringContaining(verse17 + "\n\nThese verses describe"),
+        citations: { C1: { label: "C1", heading: "John 3:16-17 (KJV)", snippet: "16 " + verse16 + "\n17 " + verse17 } },
+      }),
+    );
+  } finally {
+    await prisma.source.delete({ where: { id: source.id } });
+  }
+});
+
+it("searches the matching transcript when the user names a sermon", async () => {
+  const user = await createTestUser("named-sermon");
+  mockSession(user.id, user.email);
+  const sources = await Promise.all(["65-1204-the-rapture", "65-1207-leadership"].map((filename) =>
+    prisma.source.create({
+      data: {
+        corpus: "sermon",
+        type: "markdown",
+        storageKey: "test/" + filename + ".md",
+        status: "READY",
+      },
+    }),
+  ));
+  const [rapture, leadership] = sources;
+  vi.mocked(retrieveContext).mockResolvedValueOnce([]);
+
+  try {
+    const question = "What does The Rapture say about the bride?";
+    const response = await POST(buildPostRequest({
+      content: question,
+      sourceScope: { mode: "custom", selectedSourceIds: [rapture.id, leadership.id] },
+    }));
+    await readSseFrames(response);
+    expect(retrieveContext).toHaveBeenCalledWith(expect.objectContaining({
+      query: question,
+      corpus: "sermon",
+      sourceIds: [rapture.id],
+    }));
+  } finally {
+    await prisma.source.deleteMany({ where: { id: { in: sources.map(({ id }) => id) } } });
+  }
+});
+
+it.each([
+  ["What does Bro branham say about Revelation 10:7?", "sermon"],
+  ["How does Revelation 10:7 relate to other passages?", undefined],
+])("quotes Scripture and runs contextual retrieval for %s", async (question, corpus) => {
+  const user = await createTestUser("scripture-study");
+  mockSession(user.id, user.email);
+  const source = await prisma.source.create({
+    data: {
+      corpus: "scripture",
+      type: "markdown",
+      storageKey: "test/66_-_Revelation_-_KJV.md",
+      status: "READY",
+    },
+  });
+  const chunk = buildScriptureChunk({ content: "A retrieved passage gives additional context." });
+  vi.mocked(getObjectBuffer).mockResolvedValueOnce(Buffer.from("## Revelation Chapter 10\n\n7 The requested verse text."));
+  vi.mocked(retrieveContext).mockResolvedValueOnce([chunk]);
+  vi.mocked(streamOllamaResponse).mockImplementation(buildClaudeStubStream(["Here is more context. [C2]"]));
+
+  try {
+    const response = await POST(buildPostRequest({
+      content: question,
+      sourceScope: { mode: "custom", selectedSourceIds: [source.id] },
+    }));
+    const frames = await readSseFrames(response);
+    expect(retrieveContext).toHaveBeenCalledWith(expect.objectContaining({
+      query: question,
+      corpus,
+      sourceIds: [source.id],
+      scriptureReferences: [{ book: "Revelation", chapter: 10, verse: 7 }],
+    }));
+    expect(frames[1].data).toMatchObject({ text: expect.stringContaining("The requested verse text.") });
+    expect(frames[2].data).toMatchObject({ text: "\n\nHere is more context. [C2]" });
+    expect(vi.mocked(streamOllamaResponse).mock.calls[0][0].system).toContain(chunk.content);
+  } finally {
+    await prisma.source.delete({ where: { id: source.id } });
+  }
+});
 
 describe("RAG chat streaming", () => {
   it("streams and persists a grounded local reply by default", async () => {

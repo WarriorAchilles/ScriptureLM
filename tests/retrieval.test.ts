@@ -98,6 +98,30 @@ async function createChunkWithVector(
 }
 
 describe("retrieveContext", () => {
+  it("prioritizes direct transcript references alongside semantic matches within the selected scope", async ({ skip }) => {
+    if (!databaseReady) {
+      skip();
+      return;
+    }
+    const sermon = await createReadySource("sermon", "InScope");
+    const excluded = await createReadySource("sermon", "OutOfScope");
+    const semantic = await createChunkWithVector(sermon, "A semantically similar passage.", unitVectorAtAngle(0));
+    const direct = await createChunkWithVector(sermon, "Here in Rev. 10:7, the mystery is finished.", unitVectorAtAngle(Math.PI / 2));
+    await createChunkWithVector(sermon, "An unrelated comment on Revelation 10:70.", unitVectorAtAngle(Math.PI / 2));
+    await createChunkWithVector(excluded, "Revelation 10:7 is cited here as well.", unitVectorAtAngle(0));
+
+    const chunks = await retrieveContext({
+      query: "What does Bro branham say about Revelation 10:7?",
+      scriptureReferences: [{ book: "Revelation", chapter: 10, verse: 7 }],
+      corpus: "sermon",
+      sourceIds: [sermon],
+      mode: "local",
+      limit: 3,
+      maximumDistance: 0.2,
+    }, { queryEmbedding: unitVectorAtAngle(0), prismaClient: prisma });
+    expect(chunks.map(({ chunkId }) => chunkId)).toEqual([direct, semantic]);
+  });
+
   it("adds the local index to the same passages and ranks each mode using its own vectors", async ({ skip }) => {
     if (!databaseReady) {
       skip();

@@ -66,6 +66,7 @@ export async function ensureUserThread(
  */
 type RetrievalDebugShape = {
   chunkIds?: string[];
+  passageCitations?: ChatCitation[];
   refusal?: boolean;
 };
 
@@ -151,13 +152,17 @@ function serializeMessageWithOptionalCitations(
     return base;
   }
   const debug = message.retrievalDebug as RetrievalDebugShape | null;
-  const chunkIds = debug?.chunkIds;
-  if (!chunkIds?.length) {
+  const chunkIds = debug?.chunkIds ?? [];
+  const passages = debug?.passageCitations ?? [];
+  if (!chunkIds.length && !passages.length) {
     return base;
   }
   return {
     ...base,
-    citations: buildCitationsFromOrderedChunkIds(chunkIds, chunkById),
+    citations: {
+      ...Object.fromEntries(passages.map((passage) => [passage.label, passage])),
+      ...buildCitationsFromOrderedChunkIds(chunkIds, chunkById, passages.length),
+    },
   };
 }
 

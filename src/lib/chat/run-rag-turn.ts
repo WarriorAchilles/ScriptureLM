@@ -25,6 +25,8 @@ import {
   retrieveContext,
   type RetrievalCorpus,
 } from "@/lib/retrieval";
+import { resolveExplicitSources } from "@/lib/retrieval/explicit-sources";
+import { isDirectScriptureLookup } from "@/lib/retrieval/scripture-passages";
 import {
   buildSystemPrompt,
   labelChunks,
@@ -43,7 +45,7 @@ import type { LlmResult } from "@/lib/llm/types";
 import { isRepeatedReply } from "@/lib/llm/repeated-output";
 import type { WorkspaceMode } from "@/lib/workspace-mode";
 import { providerForMode } from "@/lib/workspace-mode-server";
-import { buildCitationsFromLabeledChunks } from "@/lib/chat/citations";
+import { buildCitationsFromLabeledChunks, type ChatCitation } from "@/lib/chat/citations";
 import {
   DEFAULT_CHAT_DEVELOPER_SETTINGS,
   type ChatDeveloperSettings,
@@ -94,6 +96,7 @@ const DEFAULT_RETRIEVAL_LIMIT = 15;
  */
 type RetrievalDebugRecord = {
   chunkIds: string[];
+  passageCitations?: readonly ChatCitation[];
   scores: number[];
   scope: {
     mode: ChatSourceScope["mode"];
@@ -170,29 +173,54 @@ export async function* runRagTurn(
   //    here (one place) so callers don't need to know the preset semantics.
   const activeScope = params.sourceScope ?? DEFAULT_CHAT_SOURCE_SCOPE;
   const retrievalScope = expandScopeForRetrieval(activeScope);
+  const explicit = await resolveExplicitSources(trimmed, retrievalScope);
+  const passageCitations = explicit.passages.map(({ heading, verses }, index): ChatCitation => ({
+    label: `C${index + 1}`,
+    heading,
+    snippet: verses.join("\n"),
+  }));
+  const quoteBlocks = passageCitations.map(({ heading, snippet, label }) =>
+    `**${escapeMarkdown(heading)}** [${label}]\n>\n${snippet.split("\n").map((verse) => `> ${escapeMarkdown(verse)}`).join("\n")}`,
+  );
+  if (explicit.unavailable.length) {
+    quoteBlocks.push(`I couldn’t find the complete text for ${explicit.unavailable.join(", ")} in the selected sources.`);
+  }
+  const passagePrefix = quoteBlocks.join("\n\n");
+  if (passagePrefix) {
+    yield { type: "delta", text: passagePrefix };
+  }
+
   const retrievalQuery = developerSettings.useHistoryInRetrieval
     ? buildRetrievalQuery(retrievalHistory, trimmed)
     : trimmed;
-  const retrievedChunks = await retrieve({
+  const namedSermon = explicit.sermonSourceIds.length > 0;
+  const wantsSermonContext = namedSermon || retrievalScope.corpus === "sermon" ||
+    (retrievalScope.corpus !== "scripture" &&
+      /\b(?:branham|sermons?|transcripts?|preach(?:ed|ing)?|the spoken word)\b/i.test(trimmed));
+  const directLookup = explicit.references.length > 0 && isDirectScriptureLookup(trimmed);
+  const retrievedChunks = directLookup && !wantsSermonContext ? [] : await retrieve({
     mode: params.mode,
     signal: params.signal,
-    query: retrievalQuery,
+    query: namedSermon ? trimmed : retrievalQuery,
     limit: retrievalLimit,
-    sourceIds: retrievalScope.sourceIds,
-    corpus: retrievalScope.corpus,
+    sourceIds: namedSermon ? explicit.sermonSourceIds : retrievalScope.sourceIds,
+    corpus: namedSermon || (explicit.references.length > 0 && wantsSermonContext)
+      ? "sermon"
+      : retrievalScope.corpus,
     maxChunksPerSource: developerSettings.maxChunksPerSource,
     minimumUniqueSources: developerSettings.minimumUniqueSources,
     maximumDistance: developerSettings.maximumDistance,
     scriptureRatio: developerSettings.scriptureRatio,
+    ...(explicit.references.length ? { scriptureReferences: explicit.references } : {}),
   });
 
   // 4a. No retrieval → emit fixed refusal verbatim. Skipping generation
   //     means we cannot accidentally hallucinate citations (Step 13 #7 test).
-  if (retrievedChunks.length === 0) {
-    yield { type: "delta", text: REFUSAL_TEXT };
+  if (retrievedChunks.length === 0 && passageCitations.length === 0) {
+    if (!passagePrefix) yield { type: "delta", text: REFUSAL_TEXT };
     const assistantMessage = await persistAssistantMessage({
       threadId,
-      content: REFUSAL_TEXT,
+      content: passagePrefix || REFUSAL_TEXT,
       retrievalDebug: buildRetrievalDebug({
         chunks: [],
         scope: activeScope,
@@ -217,44 +245,54 @@ export async function* runRagTurn(
   }
 
   // 4b. Build prompts and stream the model response.
-  const labeled = labelChunks(retrievedChunks);
+  const labeled = labelChunks(retrievedChunks, passageCitations.length);
   const systemPrompt = buildSystemPrompt(labeled, {
     targetWordCount: developerSettings.targetWordCount,
+    passageCitations,
   });
-  const stream = streamResponse({
-    system: systemPrompt,
-    messages: messagesForModel,
-    provider: providerForMode(params.mode),
-    claudeModel: params.claudeModel,
-    localModel: params.localModel,
-    maxTokens: developerSettings.maxOutputTokens,
-    temperature: developerSettings.temperature,
-    signal: params.signal,
-  });
-
-  let result: LlmResult;
-  while (true) {
-    const next = await stream.next();
-    if (next.done) {
-      result = next.value;
-      break;
+  let result: LlmResult | undefined;
+  let startedModelReply = false;
+  let modelError: string | undefined;
+  try {
+    const stream = streamResponse({
+      system: systemPrompt,
+      messages: messagesForModel,
+      provider: providerForMode(params.mode),
+      claudeModel: params.claudeModel,
+      localModel: params.localModel,
+      maxTokens: developerSettings.maxOutputTokens,
+      temperature: developerSettings.temperature,
+      signal: params.signal,
+    });
+    while (true) {
+      const next = await stream.next();
+      if (next.done) {
+        result = next.value;
+        break;
+      }
+      const separator = !startedModelReply && passagePrefix ? "\n\n" : "";
+      startedModelReply = true;
+      yield { type: "delta", text: separator + next.value };
     }
-    yield { type: "delta", text: next.value };
+  } catch (error) {
+    if (!passageCitations.length || params.signal?.aborted) throw error;
+    console.error("Scripture explanation failed", error);
+    modelError = "The model couldn’t finish the explanation.";
   }
 
-  const finalText = result.text;
-  // Defensive: if the model produced an empty response (rare; usually means a
-  // policy refusal mapped to an empty content array), substitute the canonical
-  // refusal so the UI never renders an empty assistant bubble.
-  const persistedContent = finalText.trim() ? finalText : REFUSAL_TEXT;
+  const finalText = result?.text ?? "";
+  const reply = finalText.trim() ? finalText : modelError ?? (passageCitations.length ? "" : REFUSAL_TEXT);
+  const persistedContent = [passagePrefix, reply].filter(Boolean).join("\n\n");
+  const usedRefusal = !finalText.trim() && !passageCitations.length;
 
   const assistantMessage = await persistAssistantMessage({
     threadId,
     content: persistedContent,
     retrievalDebug: buildRetrievalDebug({
       chunks: labeled,
+      passageCitations,
       scope: activeScope,
-      refusal: !finalText.trim(),
+      refusal: usedRefusal,
       developerSettings,
     }),
   });
@@ -262,16 +300,23 @@ export async function* runRagTurn(
     userId: params.userId,
     threadId,
     retrievedChunks: labeled,
-    usage: result.usage,
-    refusal: !finalText.trim(),
+    usage: result?.usage ?? null,
+    refusal: usedRefusal,
   });
-  const citations = buildCitationsFromLabeledChunks(labeled);
+  const citations = {
+    ...Object.fromEntries(passageCitations.map((passage) => [passage.label, passage])),
+    ...buildCitationsFromLabeledChunks(labeled),
+  };
   yield {
     type: "done",
     message: { ...assistantMessage, citations },
     retrievalChunkIds: labeled.map(({ chunk }) => chunk.chunkId),
-    usedRefusal: !finalText.trim(),
+    usedRefusal,
   };
+}
+
+function escapeMarkdown(text: string): string {
+  return text.replace(/[\\$*_{}[\]<>|`~]/g, "\\$&");
 }
 
 async function persistUserMessage(
@@ -348,6 +393,7 @@ async function loadPriorTurns(
 
 function buildRetrievalDebug(params: {
   chunks: readonly LabeledChunk[];
+  passageCitations?: readonly ChatCitation[];
   scope: ChatSourceScope;
   refusal: boolean;
   developerSettings: ChatDeveloperSettings;
@@ -355,6 +401,7 @@ function buildRetrievalDebug(params: {
   const expanded = expandScopeForRetrieval(params.scope);
   return {
     chunkIds: params.chunks.map(({ chunk }) => chunk.chunkId),
+    ...(params.passageCitations?.length ? { passageCitations: params.passageCitations } : {}),
     scores: params.chunks.map(({ chunk }) => chunk.distance),
     scope: {
       mode: params.scope.mode,
