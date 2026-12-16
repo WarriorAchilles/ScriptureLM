@@ -59,6 +59,7 @@ export type RunRagTurnParams = Readonly<{
    * `streamClaudeRagResponse` uses `ANTHROPIC_MODEL` / its default.
    */
   claudeModel?: string;
+  localModel?: string;
   /** Validated per-request retrieval and generation tuning values. */
   developerSettings?: ChatDeveloperSettings;
   /** AbortSignal forwarded to the model when the client disconnects. */
@@ -224,6 +225,7 @@ export async function* runRagTurn(
     messages: messagesForModel,
     provider: providerForMode(params.mode),
     claudeModel: params.claudeModel,
+    localModel: params.localModel,
     maxTokens: developerSettings.maxOutputTokens,
     temperature: developerSettings.temperature,
     signal: params.signal,

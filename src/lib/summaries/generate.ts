@@ -99,6 +99,7 @@ export async function generateSourceSummary(
     sourceId: string;
     params: SummaryParams;
     provider?: LlmProvider;
+    localModel?: string;
   },
   deps: GenerateSummaryDeps = {},
 ): Promise<SummaryResult> {
@@ -124,6 +125,7 @@ export async function generateSourceSummary(
     userContent,
     length: request.params.length,
     provider: request.provider,
+    localModel: request.localModel,
     deps,
   });
 
@@ -149,6 +151,7 @@ export async function generateLibrarySummary(
     candidateSources: readonly SummarySourceRecord[];
     params: SummaryParams;
     provider?: LlmProvider;
+    localModel?: string;
   },
   deps: GenerateSummaryDeps = {},
 ): Promise<SummaryResult> {
@@ -175,6 +178,7 @@ export async function generateLibrarySummary(
     userContent,
     length: request.params.length,
     provider: request.provider,
+    localModel: request.localModel,
     deps,
   });
 
@@ -207,6 +211,7 @@ function completeSummary(params: {
   userContent: string;
   length: SummaryParams["length"];
   provider?: LlmProvider;
+  localModel?: string;
   deps: GenerateSummaryDeps;
 }) {
   const complete = params.deps.callLlmCompletionFn ?? callLlmCompletion;
@@ -215,6 +220,7 @@ function completeSummary(params: {
     messages: [{ role: "user", content: params.userContent }],
     maxTokens: MAX_OUTPUT_TOKENS_BY_LENGTH[params.length],
     provider: params.provider,
+    localModel: params.localModel,
     signal: params.deps.signal,
   });
 }

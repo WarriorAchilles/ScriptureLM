@@ -219,8 +219,9 @@ describe("RAG chat streaming", () => {
       buildClaudeStubStream(deltas),
     );
 
+    vi.stubEnv("OLLAMA_CHAT_MODELS", "qwen3.5:9b,gemma4:12b");
     const response = await POST(
-      buildPostRequest({ message: "What is the Word?" }),
+      buildPostRequest({ message: "What is the Word?", mode: "local", localModel: "qwen3.5:9b" }),
     );
     expect(response.status).toBe(200);
     const frames = await readSseFrames(response);
@@ -256,7 +257,8 @@ describe("RAG chat streaming", () => {
     expect(streamClaudeRagResponse).not.toHaveBeenCalled();
     expect(retrieveContext).toHaveBeenCalledWith(expect.objectContaining({ mode: "local" }));
     expect(streamOllamaResponse).toHaveBeenCalledTimes(1);
-    const [{ system, messages }] = vi.mocked(streamOllamaResponse).mock.calls[0];
+    const [{ system, messages, localModel }] = vi.mocked(streamOllamaResponse).mock.calls[0];
+    expect(localModel).toBe("qwen3.5:9b");
     expect(system).toContain("[C1]");
     expect(system).toContain("[C2]");
     expect(system).toContain(scriptureChunk.content);

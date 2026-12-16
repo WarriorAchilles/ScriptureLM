@@ -41,6 +41,10 @@ The backfill adds missing embeddings from existing PostgreSQL passages. It keeps
 
 ScriptureLM connects to `http://127.0.0.1:11434` from the Next.js server. Set `OLLAMA_BASE_URL` to use a different Ollama server and `OLLAMA_MODEL` to use another generation model. `OLLAMA_CONTEXT_TOKENS` defaults to 16,384 for generation. The local index uses `qwen3-embedding:0.6b`. For offline operation, use a local `DATABASE_URL`, filesystem source storage, and password sign-in.
 
+In Local mode, use the **Local model** selector on Chat or Summaries. Your browser remembers the selection across both pages. Qwen 3.5 9B and Gemma 4 12B are listed alongside the server default. Download the models you want to use with `ollama pull qwen3.5:9b` or `ollama pull gemma4:12b`.
+
+To add another model, pull its Ollama tag and add it to the comma-separated `OLLAMA_CHAT_MODELS` setting in `.env`, then restart ScriptureLM. For example, `OLLAMA_CHAT_MODELS="qwen3.5:9b,gemma4:12b,qwen3:14b"`. Model selection applies to generation and uses the existing local search index.
+
 **Cloud** uses Claude for generation and Bedrock for embeddings. Set the following in `.env`, configure AWS credentials or an IAM role with Bedrock access, and restart ScriptureLM.
 
 ```dotenv

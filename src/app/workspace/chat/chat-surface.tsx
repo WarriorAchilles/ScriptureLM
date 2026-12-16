@@ -49,7 +49,7 @@ import {
 } from "@/lib/chat/developer-settings";
 import { CitationAnchor } from "./citation-anchor";
 import { DeveloperSettingsPanel } from "./developer-settings-panel";
-import { WorkspaceModeSelect } from "@/components/workspace-mode-select";
+import { LocalModelSelect, WorkspaceModeSelect } from "@/components/workspace-mode-select";
 import { useWorkspaceMode } from "@/components/workspace-mode-provider";
 import { ScopePicker } from "./scope-picker";
 import styles from "./chat.module.css";
@@ -85,7 +85,7 @@ export function ChatSurface({
 }) {
   const [messages, setMessages] = useState<ChatMessageSummary[]>(initialMessages);
   const [draft, setDraft] = useState("");
-  const { mode: workspaceMode } = useWorkspaceMode();
+  const { mode: workspaceMode, localModel } = useWorkspaceMode();
   const [isSending, setIsSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [clearError, setClearError] = useState<string | null>(null);
@@ -222,6 +222,7 @@ export function ChatSurface({
           sourceScope: scope,
           developerSettings,
           mode: workspaceMode,
+          ...(workspaceMode === "local" && localModel ? { localModel } : {}),
         }),
         signal: controller.signal,
       });
@@ -293,7 +294,7 @@ export function ChatSurface({
       setIsSending(false);
       textareaRef.current?.focus();
     }
-  }, [draft, isSending, scope, developerSettings, customScopeInvalid, workspaceMode]);
+  }, [draft, isSending, scope, developerSettings, customScopeInvalid, workspaceMode, localModel]);
 
   const handleSubmit = useCallback(
     (event: FormEvent<HTMLFormElement>) => {
@@ -449,6 +450,7 @@ export function ChatSurface({
         <div className={styles.mainChat}>
           <div className={styles.chatToolbar}>
             <WorkspaceModeSelect disabled={isSending} />
+            <LocalModelSelect disabled={isSending} />
             <DeveloperSettingsPanel
               settings={developerSettings}
               capabilities={workspaceMode === "cloud" ? modelCapabilities?.[developerSettings.model] : undefined}

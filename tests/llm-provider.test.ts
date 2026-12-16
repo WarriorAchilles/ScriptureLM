@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { WorkspaceModeSelect } from "@/components/workspace-mode-select";
+import { LocalModelSelect, WorkspaceModeSelect } from "@/components/workspace-mode-select";
 import { WorkspaceModeProvider } from "@/components/workspace-mode-provider";
 import { assertStrictServerEnv, resetServerEnvCacheForTests } from "@/lib/config";
 import { callClaudeCompletion } from "@/lib/llm/claude";
 import { callLlmCompletion, streamLlmResponse } from "@/lib/llm/provider";
 import { embedForIndex } from "@/lib/embeddings/provider";
 import { parseWorkspaceMode } from "@/lib/workspace-mode-server";
+import { getLocalModelMenu } from "@/lib/llm/ollama-models";
 import type { LlmRequest } from "@/lib/llm/types";
 
 vi.mock("@/lib/llm/claude", () => ({
@@ -31,6 +32,7 @@ beforeEach(() => {
   vi.stubEnv("BEDROCK_EMBEDDING_MODEL_ID", "amazon.titan-embed-text-v2:0");
   vi.stubEnv("OLLAMA_BASE_URL", "");
   vi.stubEnv("OLLAMA_MODEL", "");
+  vi.stubEnv("OLLAMA_CHAT_MODELS", "");
   vi.stubEnv("OLLAMA_CONTEXT_TOKENS", "");
   vi.clearAllMocks();
   resetServerEnvCacheForTests();
@@ -49,6 +51,7 @@ describe("model provider selection", () => {
       return renderToStaticMarkup(createElement(WorkspaceModeProvider, {
         initialMode: "local",
         cloudAvailable,
+        localModelMenu: getLocalModelMenu(),
         children,
       }));
     };
@@ -56,6 +59,36 @@ describe("model provider selection", () => {
     expect(renderPicker(false)).not.toContain("Cloud");
     expect(renderPicker(true)).toContain('<option value="local" selected=""');
     expect(renderPicker(true)).toContain('<option value="cloud">Cloud (Claude + Bedrock)</option>');
+  });
+
+  it("offers the local models and displays the remembered selection only in Local mode", () => {
+    const renderPicker = (initialMode: "local" | "cloud") =>
+      renderToStaticMarkup(createElement(WorkspaceModeProvider, {
+        initialMode,
+        cloudAvailable: true,
+        localModelMenu: getLocalModelMenu(),
+        initialLocalModel: "gemma4:12b",
+        children: createElement(LocalModelSelect, {}),
+      }));
+
+    expect(renderPicker("local")).toContain("qwen3:4b-instruct (default)");
+    expect(renderPicker("local")).toContain('<option value="gemma4:12b" selected=""');
+    expect(renderPicker("local")).toContain('<option value="qwen3.5:9b"');
+    expect(renderPicker("cloud")).toBe("");
+  });
+
+  it("accepts default and configured local model tags from Local requests only", () => {
+    expect(parseWorkspaceMode({ mode: "local", localModel: "gemma4:12b" }))
+      .toEqual({ mode: "local", localModel: "gemma4:12b" });
+    expect(parseWorkspaceMode({ mode: "local", localModel: "other:latest" })).toMatchObject({ status: 400 });
+    vi.stubEnv("OLLAMA_CHAT_MODELS", "gemma4:12b, custom/model:14b ,gemma4:12b, service:cloud");
+    expect(getLocalModelMenu().models).toEqual(["gemma4:12b", "custom/model:14b"]);
+    expect(parseWorkspaceMode({ mode: "local", localModel: "custom/model:14b" }))
+      .toEqual({ mode: "local", localModel: "custom/model:14b" });
+    expect(parseWorkspaceMode({ mode: "local", localModel: "service:cloud" })).toMatchObject({ status: 400 });
+    vi.stubEnv("ANTHROPIC_API_ENABLED", "1");
+    resetServerEnvCacheForTests();
+    expect(parseWorkspaceMode({ mode: "cloud", localModel: "gemma4:12b" })).toMatchObject({ status: 400 });
   });
 
   it("keeps Claude disabled when the key is present without the enable flag", () => {
@@ -159,16 +192,17 @@ describe("model provider selection", () => {
     const encoder = new TextEncoder();
     const prefix = encoder.encode('{"message":{"content":"Caf');
     const rest = encoder.encode('é [C1]"},"done":false}\n{"done":true,"eval_count":6}');
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(new ReadableStream({
+    const fetchMock = vi.fn().mockResolvedValue(new Response(new ReadableStream({
       start(controller) {
         controller.enqueue(prefix);
         controller.enqueue(rest.slice(0, 1));
         controller.enqueue(rest.slice(1));
         controller.close();
       },
-    }))));
+    })));
+    vi.stubGlobal("fetch", fetchMock);
 
-    const generator = streamLlmResponse(request);
+    const generator = streamLlmResponse({ ...request, localModel: "qwen3.5:9b" });
     expect(await generator.next()).toEqual({ done: false, value: "Café [C1]" });
     expect(await generator.next()).toEqual({
       done: true,
@@ -177,6 +211,9 @@ describe("model provider selection", () => {
         usage: { inputTokens: 0, outputTokens: 6 },
         stopReason: null,
       },
+    });
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
+      model: "qwen3.5:9b",
     });
   });
 

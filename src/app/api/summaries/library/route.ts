@@ -102,6 +102,7 @@ export async function POST(request: Request): Promise<Response> {
         candidateSources,
         params: paramsParse.params,
         provider: providerForMode(generation.mode),
+        localModel: generation.localModel,
       },
       { signal: request.signal },
     );

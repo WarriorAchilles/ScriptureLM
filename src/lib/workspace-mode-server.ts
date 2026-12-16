@@ -1,5 +1,6 @@
 import { getServerEnv, hasCloudModeConfig } from "@/lib/config";
 import type { LlmProvider } from "@/lib/llm/types";
+import { getLocalModelMenu } from "@/lib/llm/ollama-models";
 import type { WorkspaceMode } from "./workspace-mode";
 
 export function providerForMode(mode: WorkspaceMode): LlmProvider {
@@ -7,9 +8,9 @@ export function providerForMode(mode: WorkspaceMode): LlmProvider {
 }
 
 export function parseWorkspaceMode(body: unknown):
-  | { mode: WorkspaceMode }
+  | { mode: WorkspaceMode; localModel?: string }
   | { error: string; status: number } {
-  const input = body as { mode?: unknown; provider?: unknown } | null;
+  const input = body as { mode?: unknown; provider?: unknown; localModel?: unknown } | null;
   const env = getServerEnv();
   let mode = input?.mode;
   if (mode === undefined) {
@@ -29,5 +30,14 @@ export function parseWorkspaceMode(body: unknown):
   if (mode === "cloud" && !hasCloudModeConfig(env)) {
     return { error: "Cloud mode requires Claude and Bedrock to be configured on the server.", status: 403 };
   }
-  return { mode };
+  const localModel = input?.localModel;
+  if (localModel === undefined) return { mode };
+  if (mode === "cloud") {
+    return { error: "`localModel` is only available in Local mode.", status: 400 };
+  }
+  const { defaultModel, models } = getLocalModelMenu();
+  if (typeof localModel !== "string" || (localModel !== defaultModel && !models.includes(localModel))) {
+    return { error: "Choose a local model from the workspace picker.", status: 400 };
+  }
+  return { mode, localModel };
 }

@@ -13,6 +13,7 @@ const CLAUDE_DISABLED = "Claude API is disabled. Enable it in the server configu
 type GenerationRequest = LlmRequest & {
   provider?: LlmProvider;
   claudeModel?: string;
+  localModel?: string;
 };
 
 function claudeRequest({ claudeModel, system, messages, maxTokens, temperature, signal }: GenerationRequest) {

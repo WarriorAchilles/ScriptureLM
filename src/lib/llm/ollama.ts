@@ -1,6 +1,5 @@
 import type { LlmRequest, LlmResult } from "./types";
-
-const DEFAULT_MODEL = "qwen3:4b-instruct";
+import { defaultOllamaModel } from "./ollama-models";
 const DEFAULT_CONTEXT_TOKENS = 16_384;
 
 type OllamaReply = {
@@ -14,9 +13,11 @@ type OllamaReply = {
 
 export class LocalModelError extends Error {}
 
-async function requestOllama(params: LlmRequest, stream: boolean) {
+type OllamaRequest = LlmRequest & { localModel?: string };
+
+async function requestOllama(params: OllamaRequest, stream: boolean) {
   const baseUrl = process.env.OLLAMA_BASE_URL?.trim() || "http://127.0.0.1:11434";
-  const model = process.env.OLLAMA_MODEL?.trim() || DEFAULT_MODEL;
+  const model = params.localModel ?? defaultOllamaModel();
   const contextTokens = Number(process.env.OLLAMA_CONTEXT_TOKENS?.trim() || DEFAULT_CONTEXT_TOKENS);
   if (!Number.isSafeInteger(contextTokens) || contextTokens <= params.maxTokens) {
     throw new LocalModelError("OLLAMA_CONTEXT_TOKENS must be an integer larger than the output token limit.");
@@ -87,7 +88,7 @@ function completed(reply: OllamaReply, text: string): LlmResult {
   };
 }
 
-export async function callOllamaCompletion(params: LlmRequest): Promise<LlmResult> {
+export async function callOllamaCompletion(params: OllamaRequest): Promise<LlmResult> {
   const response = await requestOllama(params, false);
   const reply = parseReply(await response.text());
   if (!reply.done) {
@@ -97,7 +98,7 @@ export async function callOllamaCompletion(params: LlmRequest): Promise<LlmResul
 }
 
 export async function* streamOllamaResponse(
-  params: LlmRequest,
+  params: OllamaRequest,
 ): AsyncGenerator<string, LlmResult, void> {
   const response = await requestOllama(params, true);
   if (!response.body) {

@@ -130,6 +130,7 @@ export async function POST(request: Request): Promise<Response> {
     sourceScope: validation.scope,
     mode: parsed.mode,
     claudeModel: parsed.claudeModel,
+    localModel: parsed.localModel,
     developerSettings: parsed.developerSettings,
     abortSignal: request.signal,
   });
@@ -156,6 +157,7 @@ type ParsedRequest =
       developerSettings: ChatDeveloperSettings;
       mode: WorkspaceMode;
       claudeModel?: string;
+      localModel?: string;
     }
   | { error: string; status: number };
 
@@ -216,6 +218,7 @@ function parseRequestBody(body: unknown): ParsedRequest {
     sourceScope: scopeParse.scope,
     developerSettings: developerSettingsParse.value,
     mode: generation.mode,
+    localModel: generation.localModel,
     ...(claudeModel ? { claudeModel } : {}),
   };
 }
@@ -231,6 +234,7 @@ function buildSseStream(params: {
   sourceScope: ChatSourceScope;
   mode: WorkspaceMode;
   claudeModel?: string;
+  localModel?: string;
   developerSettings: ChatDeveloperSettings;
   abortSignal: AbortSignal;
 }): ReadableStream<Uint8Array> {
@@ -252,6 +256,7 @@ function buildSseStream(params: {
             mode: params.mode,
             developerSettings: params.developerSettings,
             ...(params.claudeModel ? { claudeModel: params.claudeModel } : {}),
+            ...(params.localModel ? { localModel: params.localModel } : {}),
             signal: params.abortSignal,
           },
         );

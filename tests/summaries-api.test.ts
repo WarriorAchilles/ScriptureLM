@@ -129,6 +129,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   if (createdSourceIds.length > 0) {
     // Chunks cascade via `onDelete: Cascade`, so deleting the source is enough.
     await prisma.source.deleteMany({
@@ -215,6 +216,7 @@ describe("POST /api/summaries/source (Step 15)", () => {
 
     const stubbedText = `A short overview of Genesis.\n\n${ATTRIBUTION_PREFIX} Genesis`;
     vi.mocked(callOllamaCompletion).mockResolvedValue(buildLocalResult(stubbedText));
+    vi.stubEnv("OLLAMA_CHAT_MODELS", "qwen3.5:9b,gemma4:12b");
 
     const response = await postSourceSummary(
       buildPostRequest("/api/summaries/source", {
@@ -222,6 +224,8 @@ describe("POST /api/summaries/source (Step 15)", () => {
         length: "short",
         audience: "plain",
         focus: "the act of creation",
+        mode: "local",
+        localModel: "gemma4:12b",
       }),
     );
     expect(response.status).toBe(200);
@@ -235,6 +239,7 @@ describe("POST /api/summaries/source (Step 15)", () => {
     // Prompt assertions: chunk text AND the source title must reach the local model.
     expect(callOllamaCompletion).toHaveBeenCalledTimes(1);
     const [localParams] = vi.mocked(callOllamaCompletion).mock.calls[0]!;
+    expect(localParams.localModel).toBe("gemma4:12b");
     expect(localParams.system).toContain(ATTRIBUTION_PREFIX);
     expect(localParams.system).toContain("Genesis");
     expect(localParams.system).toContain("the act of creation");

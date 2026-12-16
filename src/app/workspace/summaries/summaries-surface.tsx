@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo, useState } from "react";
 import type { FormEvent } from "react";
-import { WorkspaceModeSelect } from "@/components/workspace-mode-select";
+import { LocalModelSelect, WorkspaceModeSelect } from "@/components/workspace-mode-select";
 import { useWorkspaceMode } from "@/components/workspace-mode-provider";
 import type { CatalogSourceSummary } from "@/lib/sources/list-catalog";
 import type {
@@ -52,7 +52,7 @@ export function SummariesSurface({
   );
 
   const [mode, setMode] = useState<SummaryMode>("source");
-  const { mode: workspaceMode } = useWorkspaceMode();
+  const { mode: workspaceMode, localModel } = useWorkspaceMode();
   const [length, setLength] = useState<SummaryLength>("short");
   const [audience, setAudience] = useState<SummaryAudience>("plain");
   const [focus, setFocus] = useState<string>("");
@@ -144,7 +144,11 @@ export function SummariesSurface({
       const response = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...body, mode: workspaceMode }),
+        body: JSON.stringify({
+          ...body,
+          mode: workspaceMode,
+          ...(workspaceMode === "local" && localModel ? { localModel } : {}),
+        }),
       });
       if (!response.ok) {
         const errorBody = (await response.json().catch(() => ({}))) as {
@@ -172,6 +176,7 @@ export function SummariesSurface({
     libraryScope,
     mode,
     workspaceMode,
+    localModel,
     selectedSourceId,
   ]);
 
@@ -212,6 +217,7 @@ export function SummariesSurface({
 
       <form className={styles.form} onSubmit={handleFormSubmit}>
         <WorkspaceModeSelect disabled={isLoading} />
+        <LocalModelSelect disabled={isLoading} />
         {mode === "source" ? (
           <PerSourcePicker
             sources={readySources}

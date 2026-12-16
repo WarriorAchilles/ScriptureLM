@@ -23,3 +23,24 @@ export function WorkspaceModeSelect({ disabled = false }: { disabled?: boolean }
     </label>
   );
 }
+
+export function LocalModelSelect({ disabled = false }: { disabled?: boolean }) {
+  const { mode, localModelMenu, localModel, setLocalModel } = useWorkspaceMode();
+  if (mode !== "local") return null;
+
+  return (
+    <label className={styles.field}>
+      Local model
+      <select
+        value={localModel ?? ""}
+        onChange={(event) => setLocalModel(event.target.value)}
+        disabled={disabled}
+      >
+        <option value="">{localModelMenu.defaultModel} (default)</option>
+        {localModelMenu.models.map((model) => (
+          <option key={model} value={model}>{model}</option>
+        ))}
+      </select>
+    </label>
+  );
+}
