@@ -51,6 +51,7 @@ import { CitationAnchor } from "./citation-anchor";
 import { DeveloperSettingsPanel } from "./developer-settings-panel";
 import { LocalModelSelect, WorkspaceModeSelect } from "@/components/workspace-mode-select";
 import { useWorkspaceMode } from "@/components/workspace-mode-provider";
+import { isRepeatedReply } from "@/lib/llm/repeated-output";
 import { ScopePicker } from "./scope-picker";
 import styles from "./chat.module.css";
 
@@ -582,6 +583,7 @@ export function ChatSurface({
 function MessageBubble({ message }: { message: ChatMessageSummary }) {
   const isUser = message.role === "user";
   const isStreaming = !isUser && message.content.length === 0;
+  const failedReply = !isUser && isRepeatedReply(message.content);
   return (
     <article
       className={`${styles.bubble} ${isUser ? styles.bubbleUser : styles.bubbleAssistant}`}
@@ -596,6 +598,8 @@ function MessageBubble({ message }: { message: ChatMessageSummary }) {
       <div className={styles.bubbleBody}>
         {isStreaming ? (
           <span aria-live="polite">Thinking…</span>
+        ) : failedReply ? (
+          <p>The model failed to produce an answer. Send the question again to retry.</p>
         ) : (
           <MessageMarkdown
             content={message.content}

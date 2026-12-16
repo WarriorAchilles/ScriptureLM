@@ -176,7 +176,7 @@ describe("model provider selection", () => {
       model: "qwen3:4b-instruct",
       messages: [{ role: "system", content: request.system }, ...request.messages],
       stream: false,
-      options: { num_predict: 512, num_ctx: 16384 },
+      options: { num_predict: 512, num_ctx: 16384, num_batch: 256 },
     });
     expect(callClaudeCompletion).not.toHaveBeenCalled();
 
@@ -215,6 +215,50 @@ describe("model provider selection", () => {
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
       model: "qwen3.5:9b",
     });
+  });
+
+  it("retries an initial repeated-character stream before publishing any output", async () => {
+    vi.stubEnv("OLLAMA_CONTEXT_TOKENS", "16384");
+    const zeros = JSON.stringify({ message: { content: "0".repeat(16) }, done: false });
+    const answer = "The passage describes a beast rising from the sea. [C1]";
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(`${zeros}\n${zeros}\n`))
+      .mockResolvedValueOnce(new Response(`${JSON.stringify({ message: { content: answer }, done: true })}\n`));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const generator = streamLlmResponse(request);
+    expect(await generator.next()).toEqual({ done: false, value: answer });
+    expect(await generator.next()).toMatchObject({ done: true, value: { text: answer } });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
+      options: { num_ctx: 16384, num_batch: 256 },
+    });
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toMatchObject({
+      options: { num_ctx: 12288, num_batch: 128 },
+    });
+    expect(callClaudeCompletion).not.toHaveBeenCalled();
+  });
+
+  it("stops a corrupted continuation after an answer started streaming", async () => {
+    const start = JSON.stringify({ message: { content: "The passage says " }, done: false });
+    const zeros = JSON.stringify({ message: { content: "0".repeat(32) }, done: false });
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(`${start}\n${zeros}\n`));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const generator = streamLlmResponse(request);
+    expect(await generator.next()).toEqual({ done: false, value: "The passage says " });
+    await expect(generator.next()).rejects.toThrow("repeated-character reply");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a repeated-character completion if the retry also fails", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () =>
+      Response.json({ error: "prediction aborted, token repeat limit reached" }),
+    ).mockResolvedValueOnce(Response.json({ message: { content: "0".repeat(64) }, done: true }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(callLlmCompletion(request)).rejects.toThrow("repeated-character reply");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("reports local failures without falling back to Claude", async () => {

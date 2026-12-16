@@ -27,6 +27,11 @@ describe("injectCitationMarkdownLinks", () => {
     expect(out).toBe("See [[C1]](cite:C1) here.");
   });
 
+  it("links known parenthesized citations without changing unknown labels or Markdown links", () => {
+    const out = injectCitationMarkdownLinks("See (C1), (C2), and [link](C1).", new Set(["C1"]));
+    expect(out).toBe("See [[C1]](cite:C1), (C2), and [link](C1).");
+  });
+
   it("replaces longer labels first so C10 is not split by C1", () => {
     const out = injectCitationMarkdownLinks("[C10] [C1]", new Set(["C1", "C10"]));
     expect(out).toBe("[[C10]](cite:C10) [[C1]](cite:C1)");

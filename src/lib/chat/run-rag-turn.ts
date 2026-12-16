@@ -40,6 +40,7 @@ import {
 } from "@/lib/chat/source-scope";
 import { streamLlmResponse } from "@/lib/llm/provider";
 import type { LlmResult } from "@/lib/llm/types";
+import { isRepeatedReply } from "@/lib/llm/repeated-output";
 import type { WorkspaceMode } from "@/lib/workspace-mode";
 import { providerForMode } from "@/lib/workspace-mode-server";
 import { buildCitationsFromLabeledChunks } from "@/lib/chat/citations";
@@ -337,10 +338,12 @@ async function loadPriorTurns(
     take: 50,
     select: { role: true, content: true },
   });
-  return rows.map((row) => ({
-    role: row.role as "user" | "assistant",
-    content: row.content,
-  }));
+  return rows
+    .filter((row) => row.role !== "assistant" || !isRepeatedReply(row.content))
+    .map((row) => ({
+      role: row.role as "user" | "assistant",
+      content: row.content,
+    }));
 }
 
 function buildRetrievalDebug(params: {

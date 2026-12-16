@@ -26,7 +26,7 @@ export function collectCitationLabelsFromContentAndRecord(
 }
 
 /**
- * Rewrites plain `[C1]` markers into CommonMark links `[[C1]](cite:C1)` **before**
+ * Rewrites known `[C1]` and `(C1)` markers into CommonMark links `[[C1]](cite:C1)` before
  * remark-parse runs. That guarantees the AST contains real `link` nodes with
  * `url: "cite:C1"` (the remark tree walk alone can miss edge cases or ordering).
  *
@@ -44,7 +44,7 @@ export function injectCitationMarkdownLinks(
   for (const label of sorted) {
     const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     // Avoid matching the inner `[C1]` inside an already-injected `[[C1]](cite:C1)`.
-    const re = new RegExp(`(?<!\\[)\\[${escaped}\\]`, "g");
+    const re = new RegExp(`(?<!\\[)\\[${escaped}\\]|(?<![\\[\\]])\\(${escaped}\\)`, "g");
     result = result.replace(re, `[[${label}]](cite:${label})`);
   }
   return result;
