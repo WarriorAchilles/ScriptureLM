@@ -26,6 +26,20 @@ The UI and API are a **Next.js** (App Router) app in this repo (see Step 01 in [
 
 **pgvector:** after migrations, `SELECT extname FROM pg_extension WHERE extname = 'vector'` should return a row on the compose database.
 
+## Local hardware recommendations
+
+These are starting estimates for one user running ScriptureLM, Ollama, and PostgreSQL on the same machine at ScriptureLM's default 16,384-token generation context.
+
+| Setup | Recommended hardware |
+| --- | --- |
+| Minimum for the default `qwen3:4b-instruct` model | 4 CPU cores, 16 GB system RAM or unified memory, and 20 GB free SSD space. CPU-only inference works, but replies and long summaries will take longer. |
+| GPU acceleration for the default model | Keep 16 GB system RAM and aim for an Ollama-compatible GPU with 8 GB VRAM. On Apple silicon, start with 16 GB unified memory. |
+| Optional `qwen3.5:9b` or `gemma4:12b` | Aim for 32 GB system RAM and 16 GB VRAM for GPU acceleration, or 24 GB unified memory on Apple silicon. |
+
+The default chat and embedding downloads total about 3.2 GB. Each optional model adds about 7–8 GB. Leave extra disk space for source files, the PostgreSQL database, and search indexes as your library grows. [Default chat model](https://ollama.com/library/qwen3:4b-instruct) · [Embedding model](https://ollama.com/library/qwen3-embedding:0.6b) · [Qwen 3.5 9B](https://ollama.com/library/qwen3.5:9b) · [Gemma 4 12B](https://ollama.com/library/gemma4:12b)
+
+Longer contexts increase runtime memory usage. While a model is loaded, run `ollama ps` to see how much of it Ollama placed on the GPU. [Ollama context and memory](https://docs.ollama.com/context-length) · [Supported GPUs](https://docs.ollama.com/gpu)
+
 ## Local and Cloud modes
 
 **Local** is the default. Ollama embeds source passages and search queries, streams chat replies, and generates both kinds of summary. Start [Ollama](https://ollama.com/download), download the models once, and apply the database migration.
