@@ -1,5 +1,7 @@
 # ScriptureLM
 
+**[Local setup guide](SETUP.md)**
+
 NotebookLM-style theological research workspace (shared catalog, RAG chat, grounded summaries). Product scope and architecture live in [`planning-docs/NOTEBOOKLM-CLONE-MASTER-SPEC.md`](planning-docs/NOTEBOOKLM-CLONE-MASTER-SPEC.md).
 
 ## Web app

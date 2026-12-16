@@ -41,6 +41,11 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-/data
-# Source blobs (Step 06); set SOURCE_STORAGE_ROOT to this path or another dir outside the repo.
-/data/sources
+# Track only Bible Markdown in the data tree.
+/data/*
+!/data/sources/
+/data/sources/*
+!/data/sources/bible/
+/data/sources/bible/**
+!/data/sources/bible/**/
+!/data/sources/bible/**/*.md
